@@ -35,8 +35,8 @@ build-script change working on both.
 | `introspection/IntrospectionClient`, `CenterAnswerParser`, `IntrospectionSettings` | The one POST to auth-service (1 s, no retry, no cache, no redirects, 64 KiB cap); the strict reading of its answer; the two env vars | `java.net.http`, Jackson |
 | `introspection/web/*` | The Spring MVC adapter: the four declaration annotations, `Declarations` (the one place a handler's declaration is read, framework-owned handlers included), `IntrospectionInterceptor` (enforcement and the family envelope), `DeclarationAudit` (refuses to start with an undeclared handler) | `introspection`, `auth` |
 | `client/SpaceTradersClient` | Every outbound HTTP call, pagination, forwarding the caller's `Authorization` header, and the relay of st-gateway's status, message and pacing headers | `exception` |
-| `service/WaypointService` | Waypoint and system-listing cache logic, transactions | `client`, `repository`, `model` |
-| `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources | `client`, `repository`, `model` |
+| `service/WaypointService` | Waypoint and system-listing cache logic, transactions; concurrent single-waypoint misses coalesced via `SingleFlight` | `client`, `repository`, `model` |
+| `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
 | `service/Symbols` | Symbol parsing and validation | — |
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
@@ -244,7 +244,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 384 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 399 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions

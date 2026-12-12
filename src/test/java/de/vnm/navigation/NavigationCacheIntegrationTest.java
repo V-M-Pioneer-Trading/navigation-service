@@ -154,6 +154,51 @@ class NavigationCacheIntegrationTest {
         verifyNoInteractions(spaceTradersClient);
     }
 
+    /**
+     * Regression (meta#139): two simultaneous requests for one uncached waypoint both called
+     * upstream. On the real one-connection pool the follower must also hold no connection while
+     * it waits, or the leader's upsert would starve for the 30 s connection timeout.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(25)
+    void concurrentMissesForOneWaypointCallUpstreamOnceAndStoreOneRow() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger started = new java.util.concurrent.atomic.AtomicInteger();
+        when(spaceTradersClient.fetchWaypoint(SYSTEM, "X1-FQ86-A1", SESSION_HEADER)).thenAnswer(inv -> {
+            started.incrementAndGet();
+            release.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            return waypoint("A1");
+        });
+        var pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r);
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            var leader = pool.submit(() -> waypointService.getWaypoint("X1-FQ86-A1", OPERATOR, false, SESSION_HEADER));
+            ConcurrencyGates.awaitCalls(started, 1);
+            List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
+            var follower = pool.submit(() -> {
+                threads.add(Thread.currentThread());
+                return waypointService.getWaypoint("X1-FQ86-A1", OPERATOR, false, SESSION_HEADER);
+            });
+            ConcurrencyGates.awaitParkedInRun(1, threads);
+            release.countDown();
+
+            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo("X1-FQ86-A1");
+            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo("X1-FQ86-A1");
+            verify(spaceTradersClient, times(1)).fetchWaypoint(SYSTEM, "X1-FQ86-A1", SESSION_HEADER);
+            assertThat(cachedSymbols()).containsExactly("X1-FQ86-A1");
+
+            // The flight is gone: a later hit is served from SQLite, and nothing is left joined.
+            waypointService.getWaypoint("X1-FQ86-A1", null, false, null);
+            verify(spaceTradersClient, times(1)).fetchWaypoint(SYSTEM, "X1-FQ86-A1", SESSION_HEADER);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private List<String> cachedSymbols() {

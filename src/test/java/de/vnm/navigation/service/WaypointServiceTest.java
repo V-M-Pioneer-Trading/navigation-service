@@ -255,4 +255,96 @@ class WaypointServiceTest {
                 {"symbol":"X1-FQ86-B29","type":"ASTEROID","systemSymbol":"X1-FQ86","x":10,"y":20}""",
                 "2024-01-01T00:00:00Z");
     }
+
+    // ── coalescing of concurrent misses (meta#139) ───────────────────────────
+
+    /**
+     * Regression: two simultaneous requests for one uncached waypoint both called upstream,
+     * spending the shared rate budget twice.
+     */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void getWaypoint_concurrentMisses_shareOneUpstreamCallAndOneUpsert() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger started = new java.util.concurrent.atomic.AtomicInteger();
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER)).thenAnswer(inv -> {
+            started.incrementAndGet();
+            release.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            return upstreamWaypoint();
+        });
+        var pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r);
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            var leader = pool.submit(() -> service.getWaypoint(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            de.vnm.navigation.ConcurrencyGates.awaitCalls(started, 1);
+            List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
+            var follower = pool.submit(() -> {
+                threads.add(Thread.currentThread());
+                return service.getWaypoint(SYMBOL, OPERATOR, false, SESSION_HEADER);
+            });
+            de.vnm.navigation.ConcurrencyGates.awaitParkedInRun(1, threads);
+            release.countDown();
+
+            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
+            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void getWaypoint_failedFetch_doesNotPoisonTheNextRequest() throws Exception {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER))
+                .thenThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "slow down"))
+                .thenReturn(upstreamWaypoint());
+
+        assertThatThrownBy(() -> service.getWaypoint(SYMBOL, OPERATOR, false, SESSION_HEADER))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+        assertThat(service.getWaypoint(SYMBOL, OPERATOR, false, SESSION_HEADER).path("symbol").asText())
+                .isEqualTo(SYMBOL);
+
+        verify(spaceTradersClient, times(2)).fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER);
+    }
+
+    @Test
+    void getWaypoint_anonymousMiss_is401BeforeJoiningAnyFlight() {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.getWaypoint(SYMBOL, null, false, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        verifyNoInteractions(spaceTradersClient);
+    }
+
+    /** The flight that just finished stored the row: the next elected leader serves it, no upstream call. */
+    @Test
+    void getWaypoint_rowAppearsAfterTheFirstMiss_leaderServesItWithoutUpstream() {
+        when(repository.findBySymbol(SYMBOL))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(waypointEntity()));
+
+        JsonNode result = service.getWaypoint(SYMBOL, OPERATOR, false, SESSION_HEADER);
+
+        assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
+        verifyNoInteractions(spaceTradersClient);
+    }
+
+    @Test
+    void refreshWaypoint_alwaysFetches_evenWhenARowExists() throws Exception {
+        when(spaceTradersClient.fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(upstreamWaypoint());
+
+        service.refreshWaypoint(SYMBOL, OPERATOR, SESSION_HEADER);
+
+        verify(spaceTradersClient).fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER);
+        verify(repository, never()).findBySymbol(any());
+    }
 }

@@ -195,4 +195,79 @@ class MarketServiceTest {
         return new LocationDataEntity(SYMBOL, SYSTEM, """
                 {"symbol":"X1-FQ86-B29","tradeGoods":[]}""", fetchedAt);
     }
+
+    // ── coalescing of concurrent misses (meta#139) ───────────────────────────
+
+    /** Regression: simultaneous misses each called upstream; they now share one call and one upsert. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_concurrentMisses_shareOneUpstreamCallAndOneUpsert() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger started = new java.util.concurrent.atomic.AtomicInteger();
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER)).thenAnswer(inv -> {
+            started.incrementAndGet();
+            release.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            return upstreamMarket();
+        });
+        var pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r);
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            var leader = pool.submit(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            de.vnm.navigation.ConcurrencyGates.awaitCalls(started, 1);
+            java.util.List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
+            var follower = pool.submit(() -> {
+                threads.add(Thread.currentThread());
+                return service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+            });
+            de.vnm.navigation.ConcurrencyGates.awaitParkedInRun(1, threads);
+            release.countDown();
+
+            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
+            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void get_failedFetch_doesNotPoisonTheNextRequest() throws Exception {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "unreadable"))
+                .thenReturn(upstreamMarket());
+
+        assertThatThrownBy(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER))
+                .isInstanceOf(ApiException.class);
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).path("symbol").asText()).isEqualTo(SYMBOL);
+
+        verify(spaceTradersClient, times(2)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+    }
+
+    /** The flight that just finished stored a fresh row: the elected leader serves it, no upstream call. */
+    @Test
+    void get_freshRowAppearsAfterTheFirstMiss_leaderServesItWithoutUpstream() {
+        when(repository.findBySymbol(SYMBOL))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(marketEntity(secondsAgo(1))));
+
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).path("symbol").asText()).isEqualTo(SYMBOL);
+        verifyNoInteractions(spaceTradersClient);
+    }
+
+    @Test
+    void refresh_alwaysFetches_withoutRereadingTheCache() throws Exception {
+        when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(upstreamMarket());
+
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+
+        verify(spaceTradersClient).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+        verify(repository, never()).findBySymbol(any());
+    }
 }

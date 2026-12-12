@@ -33,6 +33,7 @@ public abstract class CachedResourceService {
     private final LocationDataRepository repository;
     private final CachedJson json;
     private final String label;
+    private final SingleFlight<JsonNode> flight = new SingleFlight<>();
 
     /** How long a cached row stays servable; {@code null} means it never expires on its own. */
     private final Duration ttl;
@@ -75,11 +76,21 @@ public abstract class CachedResourceService {
         }
 
         LiveFetch.requireSession(session, context);
-        log.debug("Cache miss for {} — fetching from SpaceTraders", context);
-        JsonNode data = fetchUpstream(systemSymbol, waypointSymbol, callerAuthorization);
-        repository.upsert(new LocationDataEntity(
-                waypointSymbol, systemSymbol, json.write(data, context), Instant.now().toString()));
-        return data;
+        // Concurrent misses for one symbol share one upstream call and one upsert.
+        return flight.run(waypointSymbol, () -> {
+            if (!forceRefresh) {
+                // A flight that finished just before this one was elected has stored the row.
+                Optional<LocationDataEntity> stored = repository.findBySymbol(waypointSymbol);
+                if (stored.isPresent() && isFresh(stored.get())) {
+                    return json.read(stored.get().getRawJson(), context);
+                }
+            }
+            log.debug("Cache miss for {} — fetching from SpaceTraders", context);
+            JsonNode data = fetchUpstream(systemSymbol, waypointSymbol, callerAuthorization);
+            repository.upsert(new LocationDataEntity(
+                    waypointSymbol, systemSymbol, json.write(data, context), Instant.now().toString()));
+            return data;
+        });
     }
 
     /** Force-fetch from SpaceTraders and update the cache. */
