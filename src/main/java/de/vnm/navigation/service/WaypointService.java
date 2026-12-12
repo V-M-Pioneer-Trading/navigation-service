@@ -47,6 +47,7 @@ public class WaypointService {
     private final SystemCacheRepository systemCache;
     private final SpaceTradersClient spaceTradersClient;
     private final CachedJson json;
+    private final SingleFlight<JsonNode> flight = new SingleFlight<>();
 
     public WaypointService(WaypointRepository repository,
                            SystemCacheRepository systemCache,
@@ -83,10 +84,20 @@ public class WaypointService {
         }
 
         LiveFetch.requireSession(session, context);
-        log.debug("Cache miss for {} — fetching from SpaceTraders", context);
-        JsonNode data = spaceTradersClient.fetchWaypoint(systemSymbol, symbol, callerAuthorization);
-        repository.upsert(toEntity(data));
-        return data;
+        // Concurrent misses for one symbol share one upstream call, mapping and upsert.
+        return flight.run(symbol, () -> {
+            if (!forceRefresh) {
+                // A flight that finished just before this one was elected has stored the row.
+                Optional<WaypointEntity> stored = repository.findBySymbol(symbol);
+                if (stored.isPresent()) {
+                    return json.read(stored.get().getRawJson(), context);
+                }
+            }
+            log.debug("Cache miss for {} — fetching from SpaceTraders", context);
+            JsonNode data = spaceTradersClient.fetchWaypoint(systemSymbol, symbol, callerAuthorization);
+            repository.upsert(toEntity(data));
+            return data;
+        });
     }
 
     /**

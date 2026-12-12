@@ -372,8 +372,12 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **Single writer.** The Hikari pool is fixed at one connection because SQLite tolerates
   concurrent writers poorly. Under load, writes serialise; a slow refresh blocks other
   writes.
-- **No coalescing of concurrent misses.** Two simultaneous requests for the same uncached
-  waypoint both call upstream.
+- **Concurrent misses are coalesced, with a shared fate.** Simultaneous live fetches for the same uncached
+  waypoint share one upstream call: followers wait for the leader's result, so they ride its lane (an
+  operator joining an automation leader waits in `background`) and receive its error, including a
+  429 `Retry-After`. There is no follower timeout: `SpaceTradersClient` sets no read timeout, so a
+  half-open gateway connection would hold that waypoint until restart. System listings and
+  other instances are not coalesced.
 - **The system-completeness marker does not survive a schema-less migration.** A database
   from before `system_fetches` existed has waypoint rows but no markers, so the first
   listing per system after upgrading re-walks that system once. This is correct, just not

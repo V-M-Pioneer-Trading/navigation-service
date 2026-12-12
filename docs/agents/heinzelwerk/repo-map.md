@@ -31,9 +31,9 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - `@IgnoreCredentials` `GET /health` and `GET /api/navigation/health`. `src/main/java/de/vnm/navigation/api/HealthController.java:21-22`
 - Springdoc `/api-docs` + Swagger UI, `BasicErrorController`, CORS preflight: credentials ignored. `src/main/java/de/vnm/navigation/introspection/web/Declarations.java:31-52,181-189`
 - Spring OPTIONS responder is `ignore` only when every handler on the path ignores credentials, otherwise `none` (a presented token is verified; a bad one 401s). `src/main/java/de/vnm/navigation/introspection/web/Declarations.java:40-45,88-89,188-189`
-- Anonymous `@AllowPublic` reads serve only a fresh cache row; a miss (or expired market row) is 401. `src/main/java/de/vnm/navigation/service/LiveFetch.java:20-25`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:69-77`
+- Anonymous `@AllowPublic` reads serve only a fresh cache row; a miss (or expired market row) is 401. `src/main/java/de/vnm/navigation/service/LiveFetch.java:20-25`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:70-78`
 - Bad token 401, unverifiable 503, never anonymous. `CLAUDE.md:111-115`
-- ANY verified session, no scope, can force upstream fetch: `GET ?forceRefresh=true` or any cache miss only calls `requireSession`; so `universe:refresh` guards only the POST routes, not upstream fan-out (including the up-to-500-page system walk). `src/main/java/de/vnm/navigation/service/WaypointService.java:77-85,107-117`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:69-77`
+- ANY verified session, no scope, can force upstream fetch: `GET ?forceRefresh=true` or any cache miss only calls `requireSession`; so `universe:refresh` guards only the POST routes, not upstream fan-out (including the up-to-500-page system walk). `src/main/java/de/vnm/navigation/service/WaypointService.java:78-86,118-128`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:70-78`
 
 ## Money paths
 - No game credits, no paid API. Only upstream is st-gateway GETs on the shared rate budget. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:110-150,177-179`; `src/main/java/de/vnm/navigation/auth/Scopes.java:6-11`
@@ -78,7 +78,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - Regression test per bug fix; `@MockitoBean`, not `@MockBean`. `CLAUDE.md:284-285,209-210`
 
 ## Traps
-- System listing served only if `system_fetches` has the system; refresh = map all, delete, upsert, markComplete in one `@Transactional`. `src/main/java/de/vnm/navigation/service/WaypointService.java:102-124`
+- System listing served only if `system_fetches` has the system; refresh = map all, delete, upsert, markComplete in one `@Transactional`. `src/main/java/de/vnm/navigation/service/WaypointService.java:113-135`
 - A verified session that forwards no Authorization silently drops to the background lane. `CLAUDE.md:69-72,119-126`
 - Every `@WebMvcTest`/`@SpringBootTest` needs `AUTH_INTROSPECTION_*` via `TestCenter.register` or the context won't start. `CLAUDE.md:211-215`
 - Hikari pool 1, `connection-timeout` 30 s: a second connection while one is checked out blocks 30 s, then fails; same-transaction `JdbcTemplate` calls reuse it. `CLAUDE.md:227-228`
