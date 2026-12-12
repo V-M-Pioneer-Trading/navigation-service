@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.http.HttpStatus;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -50,8 +49,8 @@ class SingleFlightTest {
                 return "shared";
             }));
             awaitCalls(calls, 1);
-            List<Thread> followerThreads = new ArrayList<>();
-            List<Future<String>> followers = new ArrayList<>();
+            List<Thread> followerThreads = new java.util.concurrent.CopyOnWriteArrayList<>();
+            List<Future<String>> followers = new java.util.concurrent.CopyOnWriteArrayList<>();
             for (int i = 0; i < 3; i++) {
                 followers.add(pool.submit(() -> {
                     followerThreads.add(Thread.currentThread());
@@ -110,7 +109,7 @@ class SingleFlightTest {
                 throw boom;
             }));
             awaitCalls(calls, 1);
-            List<Thread> followerThreads = new ArrayList<>();
+            List<Thread> followerThreads = new java.util.concurrent.CopyOnWriteArrayList<>();
             Future<String> follower = pool.submit(() -> {
                 followerThreads.add(Thread.currentThread());
                 return flight.run("k", () -> "unused");

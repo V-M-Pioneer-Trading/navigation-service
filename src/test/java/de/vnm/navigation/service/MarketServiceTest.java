@@ -270,4 +270,125 @@ class MarketServiceTest {
         verify(spaceTradersClient).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
         verify(repository, never()).findBySymbol(any());
     }
+
+    // ── coalescing: AC2-AC5 at service level (meta#139) ─────────────────────
+
+    private static final String OTHER = "X1-FQ86-C30";
+
+    private JsonNode body(String symbol) {
+        return objectMapper.createObjectNode().put("symbol", symbol).set("tradeGoods", objectMapper.createArrayNode());
+    }
+
+    private static String symbolOf(JsonNode node) {
+        return node.path("symbol").asText();
+    }
+
+    /** AC4: an anonymous caller never joins a session leader's flight; it gets 401 and the call count stays 1. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_anonymousWhileSessionLeaderInFlight_is401AndNeverJoins() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+
+            assertThatThrownBy(() -> service.get(SYMBOL, null, false, null))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(e -> assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(any(), any(), any());
+        }
+    }
+
+    /** AC3: a different symbol is its own flight and gets its own body while the first is still in flight. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_differentSymbolsConcurrently_doNotCoalesce() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(any())).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            when(spaceTradersClient.fetchMarket(SYSTEM, OTHER, SESSION_HEADER)).thenReturn(body(OTHER));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+
+            assertThat(symbolOf(service.get(OTHER, OPERATOR, false, SESSION_HEADER))).isEqualTo(OTHER);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, OTHER, SESSION_HEADER);
+        }
+    }
+
+    /** AC2: concurrent callers on an expired row share one call; the leader's re-read must not serve the stale row. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_concurrentExpiredRows_shareOneUpstreamCallAndOneUpsert() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(120))));
+            when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            var follower = gate.follower(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            gate.awaitFollowers(1);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            assertThat(symbolOf(follower.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        }
+    }
+
+    /** AC5: concurrent forced refreshes share one call. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void refresh_concurrentRefreshes_shareOneUpstreamCall() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            var follower = gate.follower(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            gate.awaitFollowers(1);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            assertThat(symbolOf(follower.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        }
+    }
+
+    /** AC5, intended: a forced refresh arriving while a non-forced leader is in flight joins it. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void refresh_joiningANonForcedLeader_sharesItsCall() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            var follower = gate.follower(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            gate.awaitFollowers(1);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            assertThat(symbolOf(follower.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+        }
+    }
+
+    /** AC5: after a flight completes, a forced refresh starts a new one. */
+    @Test
+    void refresh_sequentialRefreshes_eachFetch() {
+        when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(body(SYMBOL));
+
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+
+        verify(spaceTradersClient, times(2)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
+    }
 }
