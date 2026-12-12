@@ -22,7 +22,7 @@ final class SingleFlight<T> {
     private final ConcurrentHashMap<String, CompletableFuture<T>> calls = new ConcurrentHashMap<>();
 
     // shortcut: followers wait without a timeout; SpaceTradersClient sets no read timeout, so a
-    // half-open gateway connection would wedge this key until restart (follow-up issue in meta).
+    // half-open gateway connection would wedge this key until restart (follow-up V-M-Pioneer-Trading/meta#275).
     T run(String key, Supplier<T> fetch) {
         CompletableFuture<T> mine = new CompletableFuture<>();
         CompletableFuture<T> existing = calls.putIfAbsent(key, mine);
