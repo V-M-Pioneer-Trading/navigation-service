@@ -35,3 +35,23 @@ CREATE TABLE IF NOT EXISTS system_fetches (
     system_symbol TEXT NOT NULL PRIMARY KEY,
     fetched_at    TEXT NOT NULL
 );
+
+-- One row per system whose own record (type, position) has been read from the game. A
+-- system can have a row here without a `system_fetches` row (seen only through a gate).
+-- Positions never move, so a row is not refreshed except by an explicit refresh.
+CREATE TABLE IF NOT EXISTS systems (
+    symbol     TEXT NOT NULL PRIMARY KEY,
+    type       TEXT NOT NULL,
+    x          INTEGER NOT NULL,
+    y          INTEGER NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+-- One row = one gate connection, read from the gate of `system_symbol`. Never mirrored:
+-- the other end's connections are only what its own gate said. No foreign keys: sqlite-jdbc
+-- does not enforce them.
+CREATE TABLE IF NOT EXISTS system_connections (
+    system_symbol    TEXT NOT NULL,
+    connected_symbol TEXT NOT NULL,
+    PRIMARY KEY (system_symbol, connected_symbol)
+);

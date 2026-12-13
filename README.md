@@ -31,7 +31,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches")]
+    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -277,6 +277,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/refresh`        | Re-fetch that waypoint.                        |
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
+| `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies.                      |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |

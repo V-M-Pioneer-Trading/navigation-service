@@ -20,6 +20,10 @@
       "name": "Shipyard"
     },
     {
+      "description": "The systems this service knows",
+      "name": "Systems"
+    },
+    {
       "description": "Waypoint lookup and cache management",
       "name": "Waypoints"
     }
@@ -45,6 +49,28 @@
         },
         "tags": [
           "health-controller"
+        ]
+      }
+    },
+    "/api/navigation/v1/systems": {
+      "get": {
+        "description": "Every system this service knows, sorted by symbol: those with a cached full walk (`charted: true`), those whose own record was read, and those only listed by another system's gate. Answered from the local store alone: it never calls SpaceTraders, for any caller. `x`, `y` and `type` are null when the system's own record is \"not read yet\" (charted before this list existed, known only through a gate, or unreadable on its first walk). `connections` is only what the system's own gate listed; `[]` means no gate or a gate not read yet, and the list cannot tell which (a gate is read only on a first walk and on an explicit refresh).",
+        "operationId": "listSystems",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnownSystemsResponse"
+                }
+              }
+            },
+            "description": "The known systems"
+          }
+        },
+        "summary": "List the known systems",
+        "tags": [
+          "Systems"
         ]
       }
     },
@@ -555,6 +581,71 @@
   },
   "components": {
     "schemas": {
+      "KnownSystem": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "charted": {
+            "type": "boolean",
+            "description": "True when this service holds the system's full waypoint walk; nothing else makes a system charted."
+          },
+          "connections": {
+            "type": "array",
+            "description": "System symbols this system's own jump gate listed, sorted, never the system itself. Empty can mean the system has no jump gate, or that its gate was not read (yet): the gate is uncharted or under construction, unreadable, or its read failed on the system's first walk. The list cannot tell these apart. A gate is read only on a system's first walk and on an explicit refresh, never by a read, a poll or a timer. A non-empty list is only what this system's own gate said, never mirrored from the other end.",
+            "items": {
+              "type": "string",
+              "description": "System symbols this system's own jump gate listed, sorted, never the system itself. Empty can mean the system has no jump gate, or that its gate was not read (yet): the gate is uncharted or under construction, unreadable, or its read failed on the system's first walk. The list cannot tell these apart. A gate is read only on a system's first walk and on an explicit refresh, never by a read, a poll or a timer. A non-empty list is only what this system's own gate said, never mirrored from the other end."
+            }
+          },
+          "symbol": {
+            "type": "string",
+            "example": "X1-FQ86"
+          },
+          "type": {
+            "type": "string",
+            "description": "Star type. Null in the same cases as `x`: not read yet.",
+            "nullable": true,
+            "example": "ORANGE_STAR"
+          },
+          "x": {
+            "type": "integer",
+            "description": "Galaxy x coordinate. Null means \"not read yet\": the system was charted before known-systems storage existed, or it is only known through another system's gate and not yet read, or its own record could not be read on its first walk. Filled by the next explicit refresh of that system (`POST /systems/{systemSymbol}/waypoints/refresh`), or by a first walk or refresh of another system whose gate lists it.",
+            "format": "int32",
+            "nullable": true
+          },
+          "y": {
+            "type": "integer",
+            "description": "Galaxy y coordinate. Null in the same cases as `x`: not read yet.",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "required": [
+          "charted",
+          "connections",
+          "symbol"
+        ]
+      },
+      "KnownSystemsResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnownSystem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "required": [
+          "data",
+          "total"
+        ]
+      },
       "Market": {
         "type": "object",
         "additionalProperties": true,

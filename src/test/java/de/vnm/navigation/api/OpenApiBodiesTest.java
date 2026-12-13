@@ -62,6 +62,9 @@ class OpenApiBodiesTest {
     private static final List<String> LIST_LEAVES = List.of(
             "data[].symbol", "data[].type", "data[].x", "data[].y", "data[].orbits",
             "data[].traits[].symbol", "data[].isUnderConstruction", "total");
+    private static final List<String> SYSTEMS_LEAVES = List.of(
+            "data[].symbol", "data[].x", "data[].y", "data[].type", "data[].charted",
+            "data[].connections[]", "total");
     private static final List<String> MARKET_LEAVES = List.of(
             "symbol", "tradeGoods[].symbol", "tradeGoods[].purchasePrice", "tradeGoods[].sellPrice");
     private static final List<String> SHIPYARD_LEAVES = List.of(
@@ -72,6 +75,7 @@ class OpenApiBodiesTest {
         route("post /api/navigation/v1/waypoints/{symbol}/refresh", "Waypoint", WAYPOINT_LEAVES);
         route("get /api/navigation/v1/systems/{systemSymbol}/waypoints", "SystemWaypointsResponse", LIST_LEAVES);
         route("post /api/navigation/v1/systems/{systemSymbol}/waypoints/refresh", "SystemWaypointsResponse", LIST_LEAVES);
+        route("get /api/navigation/v1/systems", "KnownSystemsResponse", SYSTEMS_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/market", "Market", MARKET_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/market/refresh", "Market", MARKET_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/shipyard", "Shipyard", SHIPYARD_LEAVES);
@@ -84,16 +88,18 @@ class OpenApiBodiesTest {
     }
 
     /** Required only where upstream 2.3 requires it and a consumer types it as required. */
-    private static final Map<String, Set<String>> REQUIRED = Map.of(
-            "Waypoint", Set.of("symbol", "type", "x", "y", "traits"),
-            "WaypointTrait", Set.of("symbol"),
-            "SystemWaypointsResponse", Set.of("data", "total"),
-            "Market", Set.of("symbol"),
-            "TradeGood", Set.of(),
-            "MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice"),
-            "Shipyard", Set.of(),
-            "ShipyardShipType", Set.of("type"),
-            "ShipyardShip", Set.of("type", "purchasePrice"));
+    private static final Map<String, Set<String>> REQUIRED = Map.ofEntries(
+            Map.entry("Waypoint", Set.of("symbol", "type", "x", "y", "traits")),
+            Map.entry("WaypointTrait", Set.of("symbol")),
+            Map.entry("SystemWaypointsResponse", Set.of("data", "total")),
+            Map.entry("KnownSystemsResponse", Set.of("data", "total")),
+            Map.entry("KnownSystem", Set.of("symbol", "charted", "connections")),
+            Map.entry("Market", Set.of("symbol")),
+            Map.entry("TradeGood", Set.of()),
+            Map.entry("MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice")),
+            Map.entry("Shipyard", Set.of()),
+            Map.entry("ShipyardShipType", Set.of("type")),
+            Map.entry("ShipyardShip", Set.of("type", "purchasePrice")));
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
@@ -143,7 +149,7 @@ class OpenApiBodiesTest {
             walk(spec, "#/components/schemas/" + model, seen);
         }
 
-        assertThat(seen).as("models reachable from the 8 routes")
+        assertThat(seen).as("models reachable from the routes")
                 .extracting(ref -> ref.substring(ref.lastIndexOf('/') + 1))
                 .containsExactlyInAnyOrderElementsOf(REQUIRED.keySet());
         for (String ref : seen) {
