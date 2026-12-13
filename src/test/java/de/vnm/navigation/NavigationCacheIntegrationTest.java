@@ -67,6 +67,8 @@ class NavigationCacheIntegrationTest {
         jdbc.execute("DELETE FROM system_fetches");
         jdbc.execute("DELETE FROM markets");
         jdbc.execute("DELETE FROM shipyards");
+        jdbc.execute("DELETE FROM systems");
+        jdbc.execute("DELETE FROM system_connections");
     }
 
     @Test
@@ -74,7 +76,8 @@ class NavigationCacheIntegrationTest {
         List<String> tables = jdbc.queryForList(
                 "SELECT name FROM sqlite_master WHERE type = 'table'", String.class);
 
-        assertThat(tables).contains("waypoints", "markets", "shipyards", "system_fetches");
+        assertThat(tables).contains("waypoints", "markets", "shipyards", "system_fetches",
+                "systems", "system_connections");
     }
 
     @Test

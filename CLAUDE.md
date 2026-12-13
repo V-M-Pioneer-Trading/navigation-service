@@ -28,6 +28,7 @@ build-script change working on both.
 | `NavigationServiceApplication` | Boot entry point; registers `SqliteDirectoryInitializer` | `config` |
 | `api/WaypointController` | Waypoint and system routes, each declaring its credential requirement; receives the verified `Session` (or null) and the raw `Authorization` header to forward | `service`, `auth`, `introspection.web` (annotations) |
 | `api/MarketController`, `api/ShipyardController` | Their two routes each | same |
+| `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down | `service`, `introspection.web` (annotation) |
 | `api/schema/*` | Doc-only records (`Waypoint`, `SystemWaypointsResponse`, `Market`, `Shipyard` and their members) that type the 200 bodies in the spec. No runtime code reads them; handlers still return `JsonNode`/`Map`, so the bytes on the wire do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
 | `api/HealthController` | `/health` and `/api/navigation/health`, `@IgnoreCredentials` | `introspection.web` (annotation) |
 | `auth/Session`, `auth/Scopes`, `auth/CallerAttributes` | The verified identity handed to controllers (subject, the center's `kind`, scopes); the scope literals; the two request-attribute names | — |
@@ -38,12 +39,14 @@ build-script change working on both.
 | `service/WaypointService` | Waypoint and system-listing cache logic, transactions; concurrent single-waypoint misses coalesced via `SingleFlight` | `client`, `repository`, `model` |
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
+| `service/SystemService` | The known-systems read. No client, no `Session`, no other service | `repository`, `model` |
 | `service/Symbols` | Symbol parsing and validation | — |
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
 | `repository/WaypointRepository` | The `waypoints` table | `model` |
 | `repository/LocationDataRepository` (+ `Market`/`Shipyard` subclasses) | The `markets` and `shipyards` tables | `model` |
 | `repository/SystemCacheRepository` | The `system_fetches` marker table | — |
+| `repository/SystemRepository` | The `systems` and `system_connections` tables and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
 | `config/IntrospectionConfig` | Wires the client from `AUTH_INTROSPECTION_URL` / `_SECRET` (refuses to start without either), installs the interceptor on every path, registers the audit. A `WebMvcConfigurer`, so every `@WebMvcTest` slice gets it | `introspection` |
@@ -134,6 +137,7 @@ Each of these is stated so a violation is visible in a diff:
 14. **This service never parses, decodes or caches a token.** It sends the bytes to
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
+15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; every test of it asserts `verifyNoInteractions(spaceTradersClient)`.
 
 ## Critical sequences
 
@@ -223,7 +227,7 @@ Notes that will save time:
   with `@TempDir`. `@DynamicPropertySource` runs at context creation, and JUnit's `@TempDir`
   extension is not guaranteed to have run by then — the static initializer removes the
   ordering question entirely.
-- It empties all four tables in `@BeforeEach`; one context and one file are shared by the
+- It empties every table in `@BeforeEach`; one context and one file are shared by the
   whole class.
 - The Hikari pool is one connection, `connection-timeout` 30 s. A second connection asked for while it is checked out (another thread, `REQUIRES_NEW`) blocks 30 s, then fails;
   `JdbcTemplate` calls inside the same transaction reuse its connection, so they never wait.

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
 import de.vnm.navigation.introspection.TestCenter;
+import de.vnm.navigation.service.SystemService;
 import de.vnm.navigation.service.WaypointService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code IntrospectionConformanceTest}; this class pins what only this service decides —
  * which route declares what, and what reaches the controller.
  */
-@WebMvcTest(WaypointController.class)
+@WebMvcTest({WaypointController.class, SystemController.class})
 @Import(GlobalExceptionHandler.class)
 class RouteAuthorizationTest {
 
@@ -54,6 +55,7 @@ class RouteAuthorizationTest {
     @Autowired ObjectMapper objectMapper;
 
     @MockitoBean WaypointService waypointService;
+    @MockitoBean SystemService systemService;
 
     private static final String SYMBOL = "X1-FQ86-B29";
     private static final String READ = "/api/navigation/v1/waypoints/" + SYMBOL;
@@ -62,6 +64,25 @@ class RouteAuthorizationTest {
     @BeforeEach
     void resetCenter() {
         TestCenter.center().resetCalls();
+    }
+
+    // ── the systems list: @AllowPublic, answered by a service with no session parameter ──
+
+    @Test
+    void systemsList_isPublicAndNeverAsksTheCenterForAVisitor() throws Exception {
+        mockMvc.perform(get("/api/navigation/v1/systems")).andExpect(status().isOk());
+
+        verify(systemService).listKnown();
+        assertThat(TestCenter.center().calls()).isZero();
+    }
+
+    @Test
+    void systemsList_withAnInactiveToken_is401NotAnonymous() throws Exception {
+        expectRejection(mockMvc.perform(get("/api/navigation/v1/systems")
+                        .header("Authorization", TestCenter.INACTIVE_BEARER)),
+                401, "invalid or expired session");
+
+        verifyNoInteractions(systemService);
     }
 
     // ── reads: @AllowPublic ─────────────────────────────────────────────────────────────
