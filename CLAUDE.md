@@ -139,7 +139,7 @@ Each of these is stated so a violation is visible in a diff:
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
-16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. The own record and the gate fail the whole walk; a far end never does; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. No timer, no TTL, no knob.
+16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. The own record and the gate fail the whole walk; a far end never does; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
 
 ## Critical sequences
 
@@ -159,9 +159,12 @@ credential: visitor or `401` → one call to auth-service → `401` / `403` / `5
 `Session` + raw header published → controller. Error and async dispatches skip the
 interceptor; they continue a request already decided.
 
-**System refresh, in order and inside one transaction.** fetch every page → map all nodes
-to entities → `deleteBySystemSymbol` → `upsert` each → `markComplete`. Reordering any of
-the last three reintroduces a bug that has already been fixed once.
+**System refresh, in order and inside one transaction.** (first walk or explicit refresh only)
+own record (`SystemCharting.begin`, before any page) → fetch every page → map all nodes to
+entities → `SystemCharting.readAround` (gate, far ends; every read of the bundle ends here) →
+`deleteBySystemSymbol` → `upsert` each → `markComplete` → `SystemCharting.write`. Nothing is
+written before the last read returned. Reordering the walk's own last three steps
+reintroduces a bug that has already been fixed once.
 
 **Pagination.** Request `page=n&limit=20` until a page returns fewer than 20 items, or
 until `meta.total` — when present and non-zero — is covered, or until the 500-page cap.
@@ -209,7 +212,7 @@ Eight levels, deliberately:
 | Real HTTP stub of auth-service | `IntrospectionClientTest` | The introspection wire: body cap, redirects, encoding. `StubCenter` is the JDK's `com.sun.net.httpserver`. |
 | `@WebMvcTest` + real interceptor | `RouteAuthorizationTest`, `AdapterRoutingTest` | This service's declarations on its real routes, and how Spring's routing (HEAD, OPTIONS, preflight, trailing slash, case, parameters) binds them. Against `TestCenter`, a shared `StubCenter` with a table of test tokens. No stub verifier, no signed tokens. |
 | Context runner | `DeclarationAuditTest` | The startup refusal: an undeclared handler, a public mutation, a missing env var. |
-| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `ServedApplicationAuthorizationTest` | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
+| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ServedApplicationAuthorizationTest` | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
 
 Notes that will save time:
 
@@ -250,7 +253,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 422 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 448 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions

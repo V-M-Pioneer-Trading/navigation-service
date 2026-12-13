@@ -52,7 +52,7 @@ class SystemCharting {
     Bundle begin(String systemSymbol, boolean explicitRefresh, String callerAuthorization) {
         Bundle bundle = new Bundle(systemSymbol, callerAuthorization);
         if (explicitRefresh || !systems.hasRecord(systemSymbol)) {
-            bundle.own = new Record(readRecord(systemSymbol, callerAuthorization));
+            bundle.own = new SystemRecord(readRecord(systemSymbol, callerAuthorization));
         }
         return bundle;
     }
@@ -69,7 +69,7 @@ class SystemCharting {
         return data;
     }
 
-    private record Record(JsonNode data) {
+    private record SystemRecord(JsonNode data) {
         void store(SystemRepository systems) {
             systems.upsertSystem(data.path("symbol").asText(), data.path("type").asText(),
                     data.path("x").asInt(), data.path("y").asInt());
@@ -80,9 +80,10 @@ class SystemCharting {
     class Bundle {
         private final String systemSymbol;
         private final String callerAuthorization;
-        private Record own;
-        private final Map<String, Record> farEndRecords = new LinkedHashMap<>();
+        private SystemRecord own;
+        private final Map<String, SystemRecord> farEndRecords = new LinkedHashMap<>();
         private final List<String> connections = new ArrayList<>();
+        private boolean gateRead;
 
         private Bundle(String systemSymbol, String callerAuthorization) {
             this.systemSymbol = systemSymbol;
@@ -93,9 +94,13 @@ class SystemCharting {
         void readAround(List<JsonNode> walked) {
             String gate = readableGate(walked);
             if (gate == null) {
-                return;   // not read: connections stay empty, which means "not known", not "no gate"
+                return;   // not read: what is stored stays as it is; empty means "not known", not "no gate"
             }
             JsonNode listed = readGate(gate);
+            if (listed == null) {
+                return;   // answered 400 or 404: the same, and never retried
+            }
+            gateRead = true;
             TreeSet<String> farEnds = new TreeSet<>();
             for (JsonNode element : listed) {
                 try {
@@ -123,7 +128,7 @@ class SystemCharting {
                 }
                 reads++;
                 try {
-                    farEndRecords.put(far, new Record(readRecord(far, callerAuthorization)));
+                    farEndRecords.put(far, new SystemRecord(readRecord(far, callerAuthorization)));
                 } catch (ApiException e) {
                     log.warn("Far end {} of {} not read ({}); the rest are listed by symbol only",
                             far, systemSymbol, e.getStatus());
@@ -138,7 +143,11 @@ class SystemCharting {
                 own.store(systems);
             }
             farEndRecords.values().forEach(r -> r.store(systems));
-            systems.replaceConnections(systemSymbol, connections);
+            if (gateRead) {
+                // Only a gate that was read speaks for the connections; a refresh that could not
+                // read it leaves what an earlier read stored exactly as it is.
+                systems.replaceConnections(systemSymbol, connections);
+            }
         }
 
         /** The symbol of the gate worth reading, or null: none, uncharted, or under construction. */
@@ -173,12 +182,10 @@ class SystemCharting {
                 // event retries.
                 if (e.getStatus().value() == 400 || e.getStatus().value() == 404) {
                     log.warn("Gate {} cannot be read ({}); its connections stay empty", gate, e.getStatus());
-                    return EMPTY;
+                    return null;   // final: not read, and not a reason to forget what an earlier read stored
                 }
                 throw e;
             }
         }
     }
-
-    private static final JsonNode EMPTY = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
 }

@@ -124,10 +124,10 @@ public class WaypointService {
                                       boolean explicitRefresh, String callerAuthorization) {
         Symbols.requireSystem(systemSymbol);
         String context = "system " + systemSymbol;
-        // An explicit refresh never reads the marker: it walks, and charts, regardless.
-        boolean charted = !explicitRefresh && systemCache.isComplete(systemSymbol);
+        // An explicit refresh never reads the marker (so the bundle runs): it walks, and charts, regardless.
+        boolean hasMarker = !explicitRefresh && systemCache.isComplete(systemSymbol);
 
-        if (!forceRefresh && charted) {
+        if (!forceRefresh && hasMarker) {
             List<WaypointEntity> cached = repository.findBySystemSymbol(systemSymbol);
             log.debug("Cache hit for {} ({} waypoints)", context, cached.size());
             return cached.stream()
@@ -138,8 +138,8 @@ public class WaypointService {
         LiveFetch.requireSession(session, context);
         log.debug("Cache miss for {} — fetching all waypoints from SpaceTraders", context);
         // The one place the known-systems step (meta#201) runs: only on a first walk or an
-        // explicit refresh. A forceRefresh GET of a charted system stays a plain walk.
-        SystemCharting.Bundle chart = charted
+        // explicit refresh. A forceRefresh GET of a system with a marker stays a plain walk.
+        SystemCharting.Bundle chart = hasMarker
                 ? null : charting.begin(systemSymbol, explicitRefresh, callerAuthorization);
         List<JsonNode> fetched = spaceTradersClient.fetchWaypointsBySystem(systemSymbol, callerAuthorization);
 

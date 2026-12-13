@@ -139,6 +139,8 @@ One such walk makes, besides the walk pages:
   not "no gate"; it stays empty until an explicit refresh finds the gate charted;
 - one read per unseen system the gate lists, at most 10 per walk (a constant). The rest are
   stored as connections and listed by symbol only; an explicit refresh reads the next ones.
+  A refresh replaces the stored connections only when its gate was actually read: a gate that
+  is uncharted, under construction, gone, or answers 400 or 404 leaves them as they were.
 
 So: a typical system is pages + 1 requests; a gate with 8 unseen ends is pages + 1 + 1 + 8;
 the worst case is pages + 1 + 1 + 10. A gate answering 400 or 404 is not retried. Any other

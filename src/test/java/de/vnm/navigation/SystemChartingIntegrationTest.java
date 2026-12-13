@@ -298,6 +298,98 @@ class SystemChartingIntegrationTest {
         verify(client, never()).fetchJumpGate(any(), any(), any());
     }
 
+
+    @Test
+    void aGateThatIsAbsentIsNeverRead() throws Exception {
+        walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
+        record("X1-AA11", "RED_STAR", 1, 1);
+
+        getWaypoints("X1-AA11").andExpect(status200());
+
+        verify(client, never()).fetchJumpGate(any(), any(), any());
+        assertThat(entry(list(), "X1-AA11").path("charted").asBoolean()).isTrue();
+    }
+
+    /** A first walk has no stored connections: a gate that cannot be read leaves none, system charted. */
+    @Test
+    void aFirstWalkWhoseGateAnswers400Or404StoresNoConnectionRows() throws Exception {
+        for (HttpStatus permanent : List.of(HttpStatus.BAD_REQUEST, HttpStatus.NOT_FOUND)) {
+            emptyTheStore();
+            reset(client);
+            walk("X1-AA11", gate("X1-AA11-I1", false));
+            record("X1-AA11", "RED_STAR", 1, 1);
+            when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(permanent, "unreadable"));
+
+            getWaypoints("X1-AA11").andExpect(status200());
+
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections", Integer.class)).isZero();
+            JsonNode e = entry(list(), "X1-AA11");
+            assertThat(e.path("charted").asBoolean()).as(permanent.toString()).isTrue();
+            assertThat(e.path("connections")).isEmpty();
+        }
+    }
+
+    /**
+     * Regression guard for the refresh wipe: a refresh replaces connections only when its gate
+     * was read. A gate that answers 400 or 404, is uncharted, under construction or gone must
+     * leave the stored rows, and the systems listed only through them, exactly as they were,
+     * while the walk and the own record are still refreshed.
+     */
+    @Test
+    void aRefreshThatCannotReadTheGateKeepsTheStoredConnectionsAndRefreshesTheRest() throws Exception {
+        List<String> scenarios = List.of("gate 400", "gate 404", "uncharted", "under construction", "no gate");
+        for (String scenario : scenarios) {
+            emptyTheStore();
+            reset(client);
+            systemRepository.upsertSystem("X1-AA11", "RED_STAR", 1, 1);
+            jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-AA11', '2026-01-01T00:00:00Z')");
+            List<String> farEnds = new ArrayList<>();
+            for (int i = 1; i <= 8; i++) {
+                farEnds.add("X1-F" + i + "00");
+                if (i <= 3) {
+                    systemRepository.upsertSystem("X1-F" + i + "00", "NEBULA", i, i);
+                }
+            }
+            systemRepository.replaceConnections("X1-AA11", farEnds);
+            String before = list().toString();
+            record("X1-AA11", "BLUE_STAR", 1, 1);
+            switch (scenario) {
+                case "gate 400", "gate 404" -> {
+                    walk("X1-AA11", gate("X1-AA11-I1", false));
+                    when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(
+                            scenario.endsWith("400") ? HttpStatus.BAD_REQUEST : HttpStatus.NOT_FOUND, "unreadable"));
+                }
+                case "uncharted" -> walk("X1-AA11", gate("X1-AA11-I1", true));
+                case "under construction" -> walk("X1-AA11", underConstruction("X1-AA11-I1"));
+                default -> walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
+            }
+
+            refresh("X1-AA11");
+
+            JsonNode after = list();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections WHERE system_symbol = 'X1-AA11'",
+                    Integer.class)).as(scenario).isEqualTo(8);
+            assertThat(entry(after, "X1-AA11").path("connections")).as(scenario).hasSize(8);
+            assertThat(entry(after, "X1-F800").path("charted").asBoolean()).as(scenario).isFalse();   // still listed through them
+            assertThat(entry(after, "X1-AA11").path("type").asText()).as(scenario).isEqualTo("BLUE_STAR");   // own record refreshed
+            assertThat(before).as(scenario).isNotEqualTo(after.toString());
+            verify(client).fetchWaypointsBySystem(eq("X1-AA11"), any());   // the walk was refreshed
+            verify(client).fetchSystem("X1-AA11", AUTH);
+            verify(client, never()).fetchSystem(eq("X1-F400"), any());      // no far end read without a gate read
+        }
+    }
+
+    @Test
+    void forceRefreshOfASystemNeverWalkedRunsTheBundle() throws Exception {
+        walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
+        record("X1-AA11", "RED_STAR", 1, 1);
+
+        mvc.perform(withAuth(get("/api/navigation/v1/systems/X1-AA11/waypoints?forceRefresh=true"))).andExpect(status200());
+
+        verify(client).fetchSystem("X1-AA11", AUTH);
+        verify(client).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+        verifyNoMoreInteractions(client);
+    }
     // ── i, j, k: which events run the bundle ───────────────────────────────────────────────
 
     @Test
