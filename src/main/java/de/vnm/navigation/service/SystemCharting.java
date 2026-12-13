@@ -118,7 +118,7 @@ class SystemCharting {
                 if (explicitRefresh) {
                     throw e;   // an explicit refresh is all or nothing: the operator sees it and clicks again
                 }
-                // First walk: no connection rows, no far-end reads; the walk still commits.
+                // First walk: no connection rows and no far-end reads (they hang off the gate); the walk still commits.
                 log.warn("Gate {} of {} not read ({}); the walk goes on without connections", gate, systemSymbol, describe(e));
                 return;
             }

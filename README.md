@@ -145,9 +145,10 @@ One such walk makes, besides the walk pages:
 So: a typical system is pages + 1 requests; a gate with 8 unseen ends is pages + 1 + 1 + 8;
 the worst case is pages + 1 + 1 + 10. A gate answering 400 or 404 is not retried. Any other
 failure of the own record or the gate on a **first walk** is logged and costs that one request
-once: the walk still commits, the system is charted with a null position or `connections: []`,
-no far end is read, and nothing reads it again (only an explicit refresh, or another system's gate
-listing it). An **explicit refresh** is all or nothing: a failing record, walk or gate read fails
+once: the walk still commits and nothing reads it again (only an explicit refresh, or another
+system's gate listing it). A failed own record leaves a null position (the far ends of a readable
+gate are still read); a failed gate leaves `connections: []` and reads no far end. An **explicit
+refresh** is all or nothing: a failing record, walk or gate read fails
 the request and changes nothing. A failing far end only stops the far-end reads. The walk holds
 the single database connection while it reads
 (the cost of the existing transaction, see meta#274 and meta#275), roughly 16 requests at

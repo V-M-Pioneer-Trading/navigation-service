@@ -229,6 +229,35 @@ class SystemChartingIntegrationTest {
         }
     }
 
+    /** The far ends hang off the gate, not off the own record: a failed record does not stop them. */
+    @Test
+    void aFirstWalkWithAFailedOwnRecordStillReadsTheFarEndsOfAReadableGate() throws Exception {
+        walk("X1-AA11", gate("X1-AA11-I1", false));
+        when(client.fetchSystem(eq("X1-AA11"), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
+        for (int i = 1; i <= 3; i++) {
+            record("X1-F" + i + "00", "NEBULA", i, -i);
+        }
+        gateAnswers("X1-AA11", "X1-AA11-I1", "X1-F100-G1", "X1-F200-G1", "X1-F300-G1");
+
+        getWaypoints("X1-AA11").andExpect(status200());
+        getWaypoints("X1-AA11").andExpect(status200());
+        list();
+
+        verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+        verify(client, times(1)).fetchSystem("X1-AA11", AUTH);   // the failed own record, not read again
+        for (int i = 1; i <= 3; i++) {
+            verify(client, times(1)).fetchSystem("X1-F" + i + "00", AUTH);
+        }
+        verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
+        verifyNoMoreInteractions(client);
+        JsonNode body = list();
+        assertThat(entry(body, "X1-AA11").toString()).isEqualTo(
+                "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,"
+                        + "\"connections\":[\"X1-F100\",\"X1-F200\",\"X1-F300\"]}");
+        assertThat(entry(body, "X1-F200").toString()).isEqualTo(
+                "{\"symbol\":\"X1-F200\",\"x\":2,\"y\":-2,\"type\":\"NEBULA\",\"charted\":false,\"connections\":[]}");
+    }
+
     /** n7: the walk itself stays all or nothing, the record read before it is not kept. */
     @Test
     void aFirstWalkWhoseWalkFailsStoresNothing_notEvenTheRecord() throws Exception {

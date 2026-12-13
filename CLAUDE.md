@@ -139,7 +139,7 @@ Each of these is stated so a violation is visible in a diff:
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
-16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record or gate read is logged, stores nothing and the walk still commits (charted, null position or `connections: []`, no far end read, never retried); an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
+16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
 
 ## Critical sequences
 
@@ -253,7 +253,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 448 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 449 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions
