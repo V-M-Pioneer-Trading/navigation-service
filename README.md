@@ -119,6 +119,41 @@ stateDiagram-v2
 The replacement in the `Complete` state is transactional: the delete of the old rows, the
 insert of the new ones and the marker update either all land or none do.
 
+
+### What a first walk costs: the known-systems list
+
+`GET /api/navigation/v1/systems` never calls SpaceTraders. What it lists is filled by the
+walk of a system, in the same transaction, on exactly two events: a session read of a system
+that has no `system_fetches` row (its first walk), and `POST .../waypoints/refresh`. A
+`forceRefresh` read of a system that is already walked stays a plain walk. Everything else
+(a second read, a second ship, a poll of the list, a retry) costs the game nothing, and there
+is no timer.
+
+One such walk makes, besides the walk pages:
+
+- one read of the system itself (type and position), skipped when its record is stored and
+  the call is not an explicit refresh;
+- one read of the system's jump gate, only when the system has a gate that is neither
+  `UNCHARTED` nor under construction. Gates of a newly reached system are mostly uncharted,
+  so the usual extra cost is the one system read. `connections: []` then means "not read",
+  not "no gate"; it stays empty until an explicit refresh finds the gate charted;
+- one read per unseen system the gate lists, at most 10 per walk (a constant). The rest are
+  stored as connections and listed by symbol only; an explicit refresh reads the next ones.
+  A refresh replaces the stored connections only when its gate was actually read: a gate that
+  is uncharted, under construction, gone, or answers 400 or 404 leaves them as they were.
+
+So: a typical system is pages + 1 requests; a gate with 8 unseen ends is pages + 1 + 1 + 8;
+the worst case is pages + 1 + 1 + 10. A gate answering 400 or 404 is not retried. Any other
+failure of the own record or the gate on a **first walk** is logged and costs that one request
+once: the walk still commits and nothing reads it again (only an explicit refresh, or another
+system's gate listing it). A failed own record leaves a null position (the far ends of a readable
+gate are still read); a failed gate leaves `connections: []` and reads no far end. An **explicit
+refresh** is all or nothing: a failing record, walk or gate read fails
+the request and changes nothing. A failing far end only stops the far-end reads. The walk holds
+the single database connection while it reads
+(the cost of the existing transaction, see meta#274 and meta#275), roughly 16 requests at
+st-gateway's pace in the worst case.
+
 ## Authentication
 
 This service verifies no token itself. When a request carries a bearer token it asks

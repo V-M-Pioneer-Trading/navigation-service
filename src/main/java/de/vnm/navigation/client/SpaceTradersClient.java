@@ -124,6 +124,17 @@ public class SpaceTradersClient {
                 "shipyard at " + waypointSymbol, callerAuthorization, systemSymbol, waypointSymbol);
     }
 
+    /** Fetch a system's own record (type, position). One request. */
+    public JsonNode fetchSystem(String systemSymbol, String callerAuthorization) {
+        return fetchOne("/systems/{system}", "system " + systemSymbol, callerAuthorization, systemSymbol);
+    }
+
+    /** Fetch a jump gate's connections. One request; the game answers 400 for an uncharted gate. */
+    public JsonNode fetchJumpGate(String systemSymbol, String waypointSymbol, String callerAuthorization) {
+        return fetchOne("/systems/{system}/waypoints/{waypoint}/jump-gate",
+                "jump gate at " + waypointSymbol, callerAuthorization, systemSymbol, waypointSymbol);
+    }
+
     /**
      * Fetch every waypoint in a system, following pagination.
      *

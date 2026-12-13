@@ -69,6 +69,9 @@ class NavigationCacheIntegrationTest {
         jdbc.execute("DELETE FROM shipyards");
         jdbc.execute("DELETE FROM systems");
         jdbc.execute("DELETE FROM system_connections");
+        // The system record a first walk reads (the default; tests that count calls say otherwise).
+        lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
+                "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
     }
 
     @Test
