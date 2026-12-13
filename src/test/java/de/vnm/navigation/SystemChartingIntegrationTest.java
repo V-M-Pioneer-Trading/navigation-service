@@ -171,48 +171,130 @@ class SystemChartingIntegrationTest {
         assertThat(streamOf(list().path("data")).filter(e -> e.path("x").isNull()).count()).isZero();
     }
 
-    // ── e, f: all or nothing ───────────────────────────────────────────────────────────────
+    // ── first walk: only the walk is all or nothing; refresh: everything is ────────────────
 
+    /** n1, n2: a record that cannot be read costs one request, once; the list still works. */
     @Test
-    void aGateFailingWith503Or429FailsTheWholeBundleAndWritesNothing() throws Exception {
-        for (HttpStatus failure : List.of(HttpStatus.SERVICE_UNAVAILABLE, HttpStatus.TOO_MANY_REQUESTS)) {
+    void aFirstWalkWhoseOwnRecordCannotBeReadStillCharts_andNothingReadsItAgain() throws Exception {
+        for (String failure : List.of("503", "unusable")) {
+            emptyTheStore();
             reset(client);
-            walk("X1-AA11", gate("X1-AA11-I1", false));
-            record("X1-AA11", "RED_STAR", 1, 1);
-            when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(failure, "upstream says no"));
+            walk("X1-AA11", gate("X1-AA11-I1", true));
+            if (failure.equals("503")) {
+                when(client.fetchSystem(any(), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
+            } else {
+                when(client.fetchSystem(any(), any())).thenReturn(mapper.readTree("{\"symbol\":\"X1-AA11\",\"type\":\"RED_STAR\"}"));
+            }
 
-            getWaypoints("X1-AA11").andExpect(result -> assertThat(result.getResponse().getStatus()).isEqualTo(failure.value()));
-
-            assertNothingStored();
-            reset(client);
-            for (int i = 0; i < 3; i++) {
+            getWaypoints("X1-AA11").andExpect(status200());
+            for (int i = 0; i < 4; i++) {
+                getWaypoints("X1-AA11").andExpect(status200());   // N-1 more reads, all cache hits
                 list();
             }
-            verifyNoInteractions(client);   // reads and polls after a failure cost nothing
+
+            assertThat(entry(list(), "X1-AA11").toString()).as(failure).isEqualTo(
+                    "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[]}");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM systems", Integer.class)).as(failure).isZero();
+            verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
+            verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+            verifyNoMoreInteractions(client);
         }
     }
 
+    /** n3: a gate failing for any non-permanent reason costs one request, once; no far end is read. */
     @Test
-    void aFailingOwnRecordReadFailsTheBundleBeforeTheWalkIsEverRequested() throws Exception {
-        walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
-        when(client.fetchSystem(any(), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
+    void aFirstWalkWhoseGateFailsStillChartsWithNoConnectionsAndReadsNoFarEnd() throws Exception {
+        for (HttpStatus failure : List.of(HttpStatus.SERVICE_UNAVAILABLE, HttpStatus.TOO_MANY_REQUESTS, HttpStatus.UNAUTHORIZED)) {
+            emptyTheStore();
+            reset(client);
+            walk("X1-AA11", gate("X1-AA11-I1", false));
+            record("X1-AA11", "RED_STAR", 1, 1);
+            when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(failure, "no"));
+
+            getWaypoints("X1-AA11").andExpect(status200());
+            for (int i = 0; i < 4; i++) {
+                getWaypoints("X1-AA11").andExpect(status200());
+                list();
+            }
+
+            JsonNode e = entry(list(), "X1-AA11");
+            assertThat(e.path("charted").asBoolean()).as(failure.toString()).isTrue();
+            assertThat(e.path("x").asInt()).isEqualTo(1);   // the record WAS read and is stored
+            assertThat(e.path("connections")).isEmpty();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections", Integer.class)).isZero();
+            verify(client, times(1)).fetchSystem("X1-AA11", AUTH);   // only its own record, no far end
+            verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+            verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
+            verifyNoMoreInteractions(client);
+        }
+    }
+
+    /** n7: the walk itself stays all or nothing, the record read before it is not kept. */
+    @Test
+    void aFirstWalkWhoseWalkFailsStoresNothing_notEvenTheRecord() throws Exception {
+        record("X1-AA11", "RED_STAR", 1, 1);
+        when(client.fetchWaypointsBySystem(eq("X1-AA11"), any()))
+                .thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
 
         getWaypoints("X1-AA11").andExpect(result -> assertThat(result.getResponse().getStatus()).isEqualTo(503));
 
-        verify(client, never()).fetchWaypointsBySystem(any(), any());
+        verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
+        verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+        verifyNoMoreInteractions(client);
         assertNothingStored();
     }
 
+    /** n5: an explicit refresh with a failing own record changes nothing at all. */
     @Test
-    void anUnusableOwnRecordFailsTheBundle() throws Exception {
-        walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
-        when(client.fetchSystem(any(), any())).thenReturn(mapper.readTree(
-                "{\"symbol\":\"X1-AA11\",\"type\":\"RED_STAR\",\"x\":\"far\"}"));
+    void anExplicitRefreshWhoseOwnRecordFailsChangesNothing() throws Exception {
+        String before = seedChartedSystem();
+        walk("X1-AA11", wp("X1-AA11-NEW", "MOON"));
+        when(client.fetchSystem(any(), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
 
-        getWaypoints("X1-AA11").andExpect(result -> assertThat(result.getResponse().getStatus()).isEqualTo(502));
+        mvc.perform(withAuth(post("/api/navigation/v1/systems/X1-AA11/waypoints/refresh")))
+                .andExpect(result -> assertThat(result.getResponse().getStatus()).isEqualTo(503));
 
-        verify(client, never()).fetchWaypointsBySystem(any(), any());
-        assertNothingStored();
+        verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
+        verifyNoMoreInteractions(client);   // the walk is never requested
+        assertThat(snapshot()).isEqualTo(before);
+    }
+
+    /** n6: an explicit refresh whose gate fails after record and walk succeeded changes nothing either. */
+    @Test
+    void anExplicitRefreshWhoseGateFailsChangesNothing_theOldWalkIncluded() throws Exception {
+        for (HttpStatus failure : List.of(HttpStatus.SERVICE_UNAVAILABLE, HttpStatus.TOO_MANY_REQUESTS)) {
+            emptyTheStore();
+            reset(client);
+            String before = seedChartedSystem();
+            walk("X1-AA11", gate("X1-AA11-I1", false), wp("X1-AA11-NEW", "MOON"));
+            record("X1-AA11", "BLUE_STAR", 9, 9);
+            when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(failure, "no"));
+
+            mvc.perform(withAuth(post("/api/navigation/v1/systems/X1-AA11/waypoints/refresh")))
+                    .andExpect(result -> assertThat(result.getResponse().getStatus()).isEqualTo(failure.value()));
+
+            assertThat(snapshot()).as(failure.toString()).isEqualTo(before);
+            verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
+            verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+            verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
+            verifyNoMoreInteractions(client);
+        }
+    }
+
+    /** A charted system with a record, a stored walk and connections; returns its snapshot. */
+    private String seedChartedSystem() throws Exception {
+        systemRepository.upsertSystem("X1-AA11", "RED_STAR", 1, 1);
+        systemRepository.upsertSystem("X1-F100", "NEBULA", 5, 5);
+        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-AA11', '2026-01-01T00:00:00Z')");
+        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
+                + "VALUES ('X1-AA11-OLD', 'X1-AA11', 'PLANET', 1, 2, '{\"symbol\":\"X1-AA11-OLD\"}', '2026-01-01T00:00:00Z')");
+        systemRepository.replaceConnections("X1-AA11", List.of("X1-F100", "X1-F200"));
+        return snapshot();
+    }
+
+    private String snapshot() throws Exception {
+        return list() + jdbc.queryForList("SELECT symbol FROM waypoints ORDER BY symbol").toString()
+                + jdbc.queryForList("SELECT * FROM systems ORDER BY symbol").toString();
     }
 
     /** A write failing inside the transaction must undo the walk, the marker and the records. */

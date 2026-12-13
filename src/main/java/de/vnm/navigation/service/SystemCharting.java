@@ -28,9 +28,13 @@ import java.util.TreeSet;
  * an explicit refresh), plus one gate read (only a charted, finished gate), plus at most
  * {@link #MAX_FAR_END_READS} reads of unseen far ends. No retry, no timer, no cache expiry.
  *
- * <p>All reads happen before any write. The own record and the gate are required: their
- * failure fails the bundle with nothing written, and the next event retries. A far end is
- * best effort: the first failure stops the far-end reads and the bundle still commits.
+ * <p>All reads happen before any write. On a first walk only the walk is all or nothing: a
+ * failing own-record or gate read (a gate answering 400 or 404 is final, the same result) is
+ * logged, stores nothing, and the walk still commits, so a failing endpoint costs one request
+ * once and never multiplies per caller. Nothing retries it: only an explicit refresh, or another
+ * system's gate listing it as a far end, reads it again. An explicit refresh is all or nothing:
+ * a failing record or gate read fails the request with nothing changed. A far end is best
+ * effort everywhere: the first failure stops the far-end reads and the bundle still commits.
  */
 class SystemCharting {
 
@@ -50,9 +54,18 @@ class SystemCharting {
 
     /** Step 1, before the walk: the system's own record, so a failure here wastes no walk page. */
     Bundle begin(String systemSymbol, boolean explicitRefresh, String callerAuthorization) {
-        Bundle bundle = new Bundle(systemSymbol, callerAuthorization);
+        Bundle bundle = new Bundle(systemSymbol, callerAuthorization, explicitRefresh);
         if (explicitRefresh || !systems.hasRecord(systemSymbol)) {
-            bundle.own = new SystemRecord(readRecord(systemSymbol, callerAuthorization));
+            try {
+                bundle.own = new SystemRecord(readRecord(systemSymbol, callerAuthorization));
+            } catch (RuntimeException e) {
+                if (explicitRefresh) {
+                    throw e;
+                }
+                // First walk: the walk is the contract, the record is a bonus. Charted with no
+                // position; nothing reads it again except an explicit refresh or another gate.
+                log.warn("Own record of {} not read ({}); the walk goes on without it", systemSymbol, describe(e));
+            }
         }
         return bundle;
     }
@@ -80,14 +93,16 @@ class SystemCharting {
     class Bundle {
         private final String systemSymbol;
         private final String callerAuthorization;
+        private final boolean explicitRefresh;
         private SystemRecord own;
         private final Map<String, SystemRecord> farEndRecords = new LinkedHashMap<>();
         private final List<String> connections = new ArrayList<>();
         private boolean gateRead;
 
-        private Bundle(String systemSymbol, String callerAuthorization) {
+        private Bundle(String systemSymbol, String callerAuthorization, boolean explicitRefresh) {
             this.systemSymbol = systemSymbol;
             this.callerAuthorization = callerAuthorization;
+            this.explicitRefresh = explicitRefresh;
         }
 
         /** Steps 3 and 4, after the walk: the gate, then the unseen far ends. */
@@ -96,7 +111,17 @@ class SystemCharting {
             if (gate == null) {
                 return;   // not read: what is stored stays as it is; empty means "not known", not "no gate"
             }
-            JsonNode listed = readGate(gate);
+            JsonNode listed;
+            try {
+                listed = readGate(gate);
+            } catch (RuntimeException e) {
+                if (explicitRefresh) {
+                    throw e;   // an explicit refresh is all or nothing: the operator sees it and clicks again
+                }
+                // First walk: no connection rows, no far-end reads; the walk still commits.
+                log.warn("Gate {} of {} not read ({}); the walk goes on without connections", gate, systemSymbol, describe(e));
+                return;
+            }
             if (listed == null) {
                 return;   // answered 400 or 404: the same, and never retried
             }
@@ -187,5 +212,10 @@ class SystemCharting {
                 throw e;
             }
         }
+    }
+
+    /** Status or class only: never a message, never a header. */
+    private static String describe(RuntimeException e) {
+        return e instanceof ApiException api ? String.valueOf(api.getStatus()) : e.getClass().getSimpleName();
     }
 }
