@@ -35,10 +35,11 @@ public class SystemController {
             Every system this service knows, sorted by symbol: those with a cached full walk \
             (`charted: true`), those whose own record was read, and those only listed by another \
             system's gate. Answered from the local store alone: it never calls SpaceTraders, for \
-            any caller. `x`, `y` and `type` are null when no record of the system itself is \
-            stored (charted before this list existed, or known only through a gate). \
-            `connections` holds only what the system's own gate listed, and is empty when that \
-            gate was never read; empty does not mean the system has no gate."""
+            any caller. `x`, `y` and `type` are null when the system's \
+            own record is "not read yet" (charted before this list existed, known only through a \
+            gate, or unreadable on its first walk). `connections` is only what the system's own \
+            gate listed; `[]` means no gate or a gate not read yet, and the list cannot tell which \
+            (a gate is read only on a first walk and on an explicit refresh)."""
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "The known systems",

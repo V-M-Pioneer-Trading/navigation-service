@@ -28,7 +28,7 @@ build-script change working on both.
 | `NavigationServiceApplication` | Boot entry point; registers `SqliteDirectoryInitializer` | `config` |
 | `api/WaypointController` | Waypoint and system routes, each declaring its credential requirement; receives the verified `Session` (or null) and the raw `Authorization` header to forward | `service`, `auth`, `introspection.web` (annotations) |
 | `api/MarketController`, `api/ShipyardController` | Their two routes each | same |
-| `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down | `service`, `introspection.web` (annotation) |
+| `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down; its schema text says null position = "not read yet" and `connections: []` = no gate or gate not read yet, which is the contract | `service`, `introspection.web` (annotation) |
 | `api/schema/*` | Records (`Waypoint`, `SystemWaypointsResponse`, `Market`, `Shipyard` and their members) that type the 200 bodies in the spec. Doc-only except `KnownSystem` and `KnownSystemsResponse`, which are the runtime body of `GET /systems` (their field order is the wire order); every other handler still returns `JsonNode`/`Map`, so those bytes do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
 | `api/HealthController` | `/health` and `/api/navigation/health`, `@IgnoreCredentials` | `introspection.web` (annotation) |
 | `auth/Session`, `auth/Scopes`, `auth/CallerAttributes` | The verified identity handed to controllers (subject, the center's `kind`, scopes); the scope literals; the two request-attribute names | — |
