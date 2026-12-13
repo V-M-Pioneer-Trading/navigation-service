@@ -31,7 +31,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches")]
+    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]

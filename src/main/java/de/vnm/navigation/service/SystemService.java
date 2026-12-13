@@ -3,6 +3,7 @@ package de.vnm.navigation.service;
 import de.vnm.navigation.model.SystemSummary;
 import de.vnm.navigation.repository.SystemRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -19,6 +20,7 @@ public class SystemService {
         this.systems = systems;
     }
 
+    @Transactional(readOnly = true)   // two statements: one snapshot, so connections match the systems
     public List<SystemSummary> listKnown() {
         return systems.findAllKnown();
     }

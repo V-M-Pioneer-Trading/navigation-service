@@ -208,8 +208,10 @@ class SystemListIntegrationTest {
         if (withSession) {
             request = request.header("Authorization", TestCenter.OPERATOR_BEARER);
         }
-        return mvc.perform(request).andExpect(status().isOk())
+        String body = mvc.perform(request).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        verifyNoInteractions(spaceTradersClient);   // the list read costs the game nothing, on every read
+        return body;
     }
 
     private static Path temporaryDatabase() {

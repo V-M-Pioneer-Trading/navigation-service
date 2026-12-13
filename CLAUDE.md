@@ -29,7 +29,7 @@ build-script change working on both.
 | `api/WaypointController` | Waypoint and system routes, each declaring its credential requirement; receives the verified `Session` (or null) and the raw `Authorization` header to forward | `service`, `auth`, `introspection.web` (annotations) |
 | `api/MarketController`, `api/ShipyardController` | Their two routes each | same |
 | `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down | `service`, `introspection.web` (annotation) |
-| `api/schema/*` | Doc-only records (`Waypoint`, `SystemWaypointsResponse`, `Market`, `Shipyard` and their members) that type the 200 bodies in the spec. No runtime code reads them; handlers still return `JsonNode`/`Map`, so the bytes on the wire do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
+| `api/schema/*` | Records (`Waypoint`, `SystemWaypointsResponse`, `Market`, `Shipyard` and their members) that type the 200 bodies in the spec. Doc-only except `KnownSystem` and `KnownSystemsResponse`, which are the runtime body of `GET /systems` (their field order is the wire order); every other handler still returns `JsonNode`/`Map`, so those bytes do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
 | `api/HealthController` | `/health` and `/api/navigation/health`, `@IgnoreCredentials` | `introspection.web` (annotation) |
 | `auth/Session`, `auth/Scopes`, `auth/CallerAttributes` | The verified identity handed to controllers (subject, the center's `kind`, scopes); the scope literals; the two request-attribute names | — |
 | `introspection/AccessPolicy`, `Requirement`, `Bearer`, `SafeMethods`, `Rejection` | The rules of token-introspection.md: rule order, what a bearer token is, the five answers. Pure | — |
@@ -137,7 +137,7 @@ Each of these is stated so a violation is visible in a diff:
 14. **This service never parses, decodes or caches a token.** It sends the bytes to
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
-15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; every test of it asserts `verifyNoInteractions(spaceTradersClient)`.
+15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
 
 ## Critical sequences
 
@@ -248,7 +248,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 399 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 422 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions
