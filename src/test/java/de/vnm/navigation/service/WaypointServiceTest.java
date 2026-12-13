@@ -7,6 +7,7 @@ import de.vnm.navigation.client.SpaceTradersClient;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.model.WaypointEntity;
 import de.vnm.navigation.repository.SystemCacheRepository;
+import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.WaypointRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ class WaypointServiceTest {
 
     @Mock WaypointRepository repository;
     @Mock SystemCacheRepository systemCache;
+    @Mock SystemRepository systems;
     @Mock SpaceTradersClient spaceTradersClient;
 
     WaypointService service;
@@ -41,7 +43,9 @@ class WaypointServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new WaypointService(repository, systemCache, spaceTradersClient, objectMapper);
+        service = new WaypointService(repository, systemCache, spaceTradersClient, systems, objectMapper);
+        lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
+                "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
     }
 
     // ── cache-hit path ───────────────────────────────────────────────────────

@@ -66,6 +66,55 @@ class SpaceTradersClientTest {
         server.verify();
     }
 
+
+    // ── system record and jump gate (meta#201) ───────────────────────────────
+
+    @Test
+    void fetchSystem_asksForTheSystemRecordAndForwardsTheCallersSession() {
+        server.expect(requestTo(BASE + "/systems/X1-FQ86"))
+              .andExpect(header(HttpHeaders.AUTHORIZATION, CALLER_SESSION))
+              .andRespond(withSuccess("{\"data\":{\"symbol\":\"X1-FQ86\",\"type\":\"RED_STAR\",\"x\":3,\"y\":-4}}",
+                      MediaType.APPLICATION_JSON));
+
+        JsonNode system = client.fetchSystem(SYSTEM, CALLER_SESSION);
+
+        assertThat(system.path("type").asText()).isEqualTo("RED_STAR");
+        assertThat(system.path("x").asInt()).isEqualTo(3);
+    }
+
+    @Test
+    void fetchJumpGate_asksForTheGateOfThatWaypointAndForwardsTheCallersSession() {
+        server.expect(requestTo(BASE + "/systems/X1-FQ86/waypoints/X1-FQ86-I52/jump-gate"))
+              .andExpect(header(HttpHeaders.AUTHORIZATION, CALLER_SESSION))
+              .andRespond(withSuccess("{\"data\":{\"symbol\":\"X1-FQ86-I52\",\"connections\":[\"X1-QQ53-I59\"]}}",
+                      MediaType.APPLICATION_JSON));
+
+        JsonNode gate = client.fetchJumpGate(SYSTEM, "X1-FQ86-I52", CALLER_SESSION);
+
+        assertThat(gate.path("connections")).hasSize(1);
+    }
+
+    @Test
+    void fetchJumpGate_relaysTheGatewaysStatusAndMessage() {
+        server.expect(requestTo(BASE + "/systems/X1-FQ86/waypoints/X1-FQ86-I52/jump-gate"))
+              .andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+                      .body("{\"error\":{\"message\":\"Waypoint is uncharted\",\"code\":4001}}"));
+
+        assertThatThrownBy(() -> client.fetchJumpGate(SYSTEM, "X1-FQ86-I52", null))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getMessage()).isEqualTo("Waypoint is uncharted");
+                });
+    }
+
+    @Test
+    void fetchSystem_withoutASession_sendsNoAuthorization() {
+        server.expect(requestTo(BASE + "/systems/X1-FQ86"))
+              .andExpect(headerDoesNotExist(HttpHeaders.AUTHORIZATION))
+              .andRespond(withSuccess("{\"data\":{\"symbol\":\"X1-FQ86\"}}", MediaType.APPLICATION_JSON));
+
+        client.fetchSystem(SYSTEM, null);
+    }
     // ── request shape ────────────────────────────────────────────────────────
 
     /**

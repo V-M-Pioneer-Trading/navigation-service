@@ -7,6 +7,7 @@ import de.vnm.navigation.client.SpaceTradersClient;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.model.WaypointEntity;
 import de.vnm.navigation.repository.SystemCacheRepository;
+import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.WaypointRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,16 +47,19 @@ public class WaypointService {
     private final WaypointRepository repository;
     private final SystemCacheRepository systemCache;
     private final SpaceTradersClient spaceTradersClient;
+    private final SystemCharting charting;
     private final CachedJson json;
     private final SingleFlight<JsonNode> flight = new SingleFlight<>();
 
     public WaypointService(WaypointRepository repository,
                            SystemCacheRepository systemCache,
                            SpaceTradersClient spaceTradersClient,
+                           SystemRepository systems,
                            ObjectMapper objectMapper) {
         this.repository = repository;
         this.systemCache = systemCache;
         this.spaceTradersClient = spaceTradersClient;
+        this.charting = new SystemCharting(spaceTradersClient, systems);
         this.json = new CachedJson(objectMapper);
     }
 
@@ -113,10 +117,17 @@ public class WaypointService {
     @Transactional
     public List<JsonNode> getWaypointsBySystem(String systemSymbol, Session session,
                                                boolean forceRefresh, String callerAuthorization) {
+        return walkSystem(systemSymbol, session, forceRefresh, false, callerAuthorization);
+    }
+
+    private List<JsonNode> walkSystem(String systemSymbol, Session session, boolean forceRefresh,
+                                      boolean explicitRefresh, String callerAuthorization) {
         Symbols.requireSystem(systemSymbol);
         String context = "system " + systemSymbol;
+        // An explicit refresh never reads the marker: it walks, and charts, regardless.
+        boolean charted = !explicitRefresh && systemCache.isComplete(systemSymbol);
 
-        if (!forceRefresh && systemCache.isComplete(systemSymbol)) {
+        if (!forceRefresh && charted) {
             List<WaypointEntity> cached = repository.findBySystemSymbol(systemSymbol);
             log.debug("Cache hit for {} ({} waypoints)", context, cached.size());
             return cached.stream()
@@ -126,14 +137,24 @@ public class WaypointService {
 
         LiveFetch.requireSession(session, context);
         log.debug("Cache miss for {} — fetching all waypoints from SpaceTraders", context);
+        // The one place the known-systems step (meta#201) runs: only on a first walk or an
+        // explicit refresh. A forceRefresh GET of a charted system stays a plain walk.
+        SystemCharting.Bundle chart = charted
+                ? null : charting.begin(systemSymbol, explicitRefresh, callerAuthorization);
         List<JsonNode> fetched = spaceTradersClient.fetchWaypointsBySystem(systemSymbol, callerAuthorization);
 
         // Map before writing: an unusable waypoint in the response aborts the refresh
         // while the previously cached listing is still on disk.
         List<WaypointEntity> rows = fetched.stream().map(this::toEntity).toList();
+        if (chart != null) {
+            chart.readAround(fetched);
+        }
         repository.deleteBySystemSymbol(systemSymbol);
         rows.forEach(repository::upsert);
         systemCache.markComplete(systemSymbol);
+        if (chart != null) {
+            chart.write();
+        }
 
         return fetched;
     }
@@ -152,7 +173,7 @@ public class WaypointService {
     @Transactional
     public List<JsonNode> refreshWaypointsBySystem(String systemSymbol, Session session,
                                                    String callerAuthorization) {
-        return getWaypointsBySystem(systemSymbol, session, true, callerAuthorization);
+        return walkSystem(systemSymbol, session, true, true, callerAuthorization);
     }
 
     private WaypointEntity toEntity(JsonNode node) {

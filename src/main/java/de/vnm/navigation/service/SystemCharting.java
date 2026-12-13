@@ -1,0 +1,184 @@
+package de.vnm.navigation.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import de.vnm.navigation.client.SpaceTradersClient;
+import de.vnm.navigation.exception.ApiException;
+import de.vnm.navigation.repository.SystemRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+
+/**
+ * Everything a first walk of a system adds to the known-systems list (meta#201): the system's
+ * own record, what its jump gate lists, and the record of each unseen system at the far end.
+ *
+ * <p>The whole extra step lives here and {@link WaypointService} calls it from one block, so
+ * removing it or changing its trigger is a small edit. A plain class, not a second service.
+ *
+ * <h3>The call budget is the contract</h3>
+ * SpaceTraders is called only when required. A bundle runs on a first walk of a system (no
+ * {@code system_fetches} row) or an explicit refresh, and nowhere else. One bundle costs:
+ * the walk pages, plus one system read (skipped when the record is stored and the call is not
+ * an explicit refresh), plus one gate read (only a charted, finished gate), plus at most
+ * {@link #MAX_FAR_END_READS} reads of unseen far ends. No retry, no timer, no cache expiry.
+ *
+ * <p>All reads happen before any write. The own record and the gate are required: their
+ * failure fails the bundle with nothing written, and the next event retries. A far end is
+ * best effort: the first failure stops the far-end reads and the bundle still commits.
+ */
+class SystemCharting {
+
+    private static final Logger log = LoggerFactory.getLogger(SystemCharting.class);
+
+    // shortcut: 10 keeps one bundle near 16 requests at st-gateway's pace; raise it when a
+    // gate with more than 10 unseen ends matters. A constant, not a property.
+    static final int MAX_FAR_END_READS = 10;
+
+    private final SpaceTradersClient client;
+    private final SystemRepository systems;
+
+    SystemCharting(SpaceTradersClient client, SystemRepository systems) {
+        this.client = client;
+        this.systems = systems;
+    }
+
+    /** Step 1, before the walk: the system's own record, so a failure here wastes no walk page. */
+    Bundle begin(String systemSymbol, boolean explicitRefresh, String callerAuthorization) {
+        Bundle bundle = new Bundle(systemSymbol, callerAuthorization);
+        if (explicitRefresh || !systems.hasRecord(systemSymbol)) {
+            bundle.own = new Record(readRecord(systemSymbol, callerAuthorization));
+        }
+        return bundle;
+    }
+
+    private JsonNode readRecord(String symbol, String callerAuthorization) {
+        JsonNode data = client.fetchSystem(symbol, callerAuthorization);
+        // Strict: nothing here defaults, a half-read record would store a position that is a lie.
+        if (!symbol.equals(data.path("symbol").asText(null))
+                || data.path("type").asText("").isBlank()
+                || !data.path("x").isIntegralNumber() || !data.path("y").isIntegralNumber()) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY,
+                    "SpaceTraders returned an unusable system record for " + symbol);
+        }
+        return data;
+    }
+
+    private record Record(JsonNode data) {
+        void store(SystemRepository systems) {
+            systems.upsertSystem(data.path("symbol").asText(), data.path("type").asText(),
+                    data.path("x").asInt(), data.path("y").asInt());
+        }
+    }
+
+    /** One bundle in flight: reads first ({@link #readAround}), then {@link #write}. */
+    class Bundle {
+        private final String systemSymbol;
+        private final String callerAuthorization;
+        private Record own;
+        private final Map<String, Record> farEndRecords = new LinkedHashMap<>();
+        private final List<String> connections = new ArrayList<>();
+
+        private Bundle(String systemSymbol, String callerAuthorization) {
+            this.systemSymbol = systemSymbol;
+            this.callerAuthorization = callerAuthorization;
+        }
+
+        /** Steps 3 and 4, after the walk: the gate, then the unseen far ends. */
+        void readAround(List<JsonNode> walked) {
+            String gate = readableGate(walked);
+            if (gate == null) {
+                return;   // not read: connections stay empty, which means "not known", not "no gate"
+            }
+            JsonNode listed = readGate(gate);
+            TreeSet<String> farEnds = new TreeSet<>();
+            for (JsonNode element : listed) {
+                try {
+                    if (!element.isTextual()) {
+                        throw new IllegalArgumentException("not a string");
+                    }
+                    String far = Symbols.systemOf(element.asText());
+                    if (!far.equals(systemSymbol)) {
+                        farEnds.add(far);
+                    }
+                } catch (IllegalArgumentException e) {
+                    log.warn("Skipping a gate connection of {} that is not a waypoint symbol: {}",
+                            systemSymbol, element.toString().length() > 80
+                                    ? element.toString().substring(0, 80) : element);
+                }
+            }
+            connections.addAll(farEnds);
+            int reads = 0;
+            for (String far : farEnds) {
+                if (systems.hasRecord(far)) {
+                    continue;
+                }
+                if (reads == MAX_FAR_END_READS) {
+                    break;
+                }
+                reads++;
+                try {
+                    farEndRecords.put(far, new Record(readRecord(far, callerAuthorization)));
+                } catch (ApiException e) {
+                    log.warn("Far end {} of {} not read ({}); the rest are listed by symbol only",
+                            far, systemSymbol, e.getStatus());
+                    break;   // best effort: the first failure of any class ends the far-end reads
+                }
+            }
+        }
+
+        /** Step 5, after the walk's own writes and inside the same transaction. */
+        void write() {
+            if (own != null) {
+                own.store(systems);
+            }
+            farEndRecords.values().forEach(r -> r.store(systems));
+            systems.replaceConnections(systemSymbol, connections);
+        }
+
+        /** The symbol of the gate worth reading, or null: none, uncharted, or under construction. */
+        private String readableGate(List<JsonNode> walked) {
+            for (JsonNode waypoint : walked) {
+                if (!"JUMP_GATE".equals(waypoint.path("type").asText())) {
+                    continue;
+                }
+                boolean uncharted = false;
+                for (JsonNode trait : waypoint.path("traits")) {
+                    uncharted |= "UNCHARTED".equals(trait.path("symbol").asText());
+                }
+                if (uncharted || waypoint.path("isUnderConstruction").asBoolean(false)) {
+                    return null;
+                }
+                return waypoint.path("symbol").asText();
+            }
+            return null;
+        }
+
+        private JsonNode readGate(String gate) {
+            try {
+                JsonNode connected = client.fetchJumpGate(systemSymbol, gate, callerAuthorization).path("connections");
+                if (!connected.isArray()) {
+                    throw new ApiException(HttpStatus.BAD_GATEWAY,
+                            "SpaceTraders returned a jump gate without a connections array: " + gate);
+                }
+                return connected;
+            } catch (ApiException e) {
+                // 400 / 404 on a gate is permanent (the game says it cannot be read); anything
+                // else (401, 403, 429, 5xx, 504) may pass, so it fails the bundle and the next
+                // event retries.
+                if (e.getStatus().value() == 400 || e.getStatus().value() == 404) {
+                    log.warn("Gate {} cannot be read ({}); its connections stay empty", gate, e.getStatus());
+                    return EMPTY;
+                }
+                throw e;
+            }
+        }
+    }
+
+    private static final JsonNode EMPTY = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+}

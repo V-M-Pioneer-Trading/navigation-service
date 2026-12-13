@@ -40,6 +40,7 @@ build-script change working on both.
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
 | `service/SystemService` | The known-systems read. No client, no `Session`, no other service | `repository`, `model` |
+| `service/SystemCharting` | What a first walk adds to the known-systems list: own record, gate, far-end records, in one place; reads before writes; the far-end budget `MAX_FAR_END_READS`. A plain class built by `WaypointService`, not a bean | `client`, `repository` |
 | `service/Symbols` | Symbol parsing and validation | — |
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
@@ -138,6 +139,7 @@ Each of these is stated so a violation is visible in a diff:
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
+16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. The own record and the gate fail the whole walk; a far end never does; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. No timer, no TTL, no knob.
 
 ## Critical sequences
 
