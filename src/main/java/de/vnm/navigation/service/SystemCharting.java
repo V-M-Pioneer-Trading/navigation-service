@@ -9,10 +9,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Everything a first walk of a system adds to the known-systems list (meta#201): the system's
@@ -27,6 +30,10 @@ import java.util.TreeSet;
  * the walk pages, plus one system read (skipped when the record is stored and the call is not
  * an explicit refresh), plus one gate read (only a charted, finished gate), plus at most
  * {@link #MAX_FAR_END_READS} reads of unseen far ends. No retry, no timer, no cache expiry.
+ * A record that another live walk has claimed (a far end, or this system's own record on a first
+ * walk) is skipped, not read twice and not waited for: the claimant's commit stores it. If the
+ * claimant fails, that record stays unread until the next event that reads it (an explicit
+ * refresh, or a gate listing it). A walk claims a far end only when it is about to read it.
  *
  * <p>All reads happen before any write. On a first walk only the walk is all or nothing: a
  * failing own-record or gate read (a gate answering 400 or 404 is final, the same result) is
@@ -46,28 +53,25 @@ class SystemCharting {
 
     private final SpaceTradersClient client;
     private final SystemRepository systems;
+    /**
+     * System symbols whose record a live walk has claimed to read (meta#274). Walks read outside
+     * the transaction, so without this two concurrent walks would read one far end twice. Nothing
+     * ever waits on a claim: a lost claim means "skip it", and the claiming walk's commit stores
+     * the record (if that walk fails, the record stays unread: a best-effort miss, never retried).
+     */
+    private final Set<String> claimed = ConcurrentHashMap.newKeySet();
 
     SystemCharting(SpaceTradersClient client, SystemRepository systems) {
         this.client = client;
         this.systems = systems;
     }
 
-    /** Step 1, before the walk: the system's own record, so a failure here wastes no walk page. */
-    Bundle begin(String systemSymbol, boolean explicitRefresh, String callerAuthorization) {
-        Bundle bundle = new Bundle(systemSymbol, callerAuthorization, explicitRefresh);
-        if (explicitRefresh || !systems.hasRecord(systemSymbol)) {
-            try {
-                bundle.own = new SystemRecord(readRecord(systemSymbol, callerAuthorization));
-            } catch (RuntimeException e) {
-                if (explicitRefresh) {
-                    throw e;
-                }
-                // First walk: the walk is the contract, the record is a bonus. Charted with no
-                // position; nothing reads it again except an explicit refresh or another gate.
-                log.warn("Own record of {} not read ({}); the walk goes on without it", systemSymbol, describe(e));
-            }
-        }
-        return bundle;
+    /**
+     * A bundle that has claimed nothing yet. The caller runs {@link Bundle#readOwn()} and must
+     * call {@link Bundle#release()} in a {@code finally}, so a failing read still gives its claims back.
+     */
+    Bundle bundle(String systemSymbol, boolean explicitRefresh, String callerAuthorization) {
+        return new Bundle(systemSymbol, callerAuthorization, explicitRefresh);
     }
 
     private JsonNode readRecord(String symbol, String callerAuthorization) {
@@ -98,11 +102,45 @@ class SystemCharting {
         private final Map<String, SystemRecord> farEndRecords = new LinkedHashMap<>();
         private final List<String> connections = new ArrayList<>();
         private boolean gateRead;
+        private final Set<String> mine = new HashSet<>();
 
         private Bundle(String systemSymbol, String callerAuthorization, boolean explicitRefresh) {
             this.systemSymbol = systemSymbol;
             this.callerAuthorization = callerAuthorization;
             this.explicitRefresh = explicitRefresh;
+        }
+
+        /** Step 1, before the walk: the system's own record, so a failure here wastes no walk page. */
+        void readOwn() {
+            // An explicit refresh always reads (a lost claim never skips it); a first walk skips
+            // a record another walk claimed or that is stored.
+            boolean won = claim(systemSymbol);
+            if (explicitRefresh || (won && !systems.hasRecord(systemSymbol))) {
+                try {
+                    own = new SystemRecord(readRecord(systemSymbol, callerAuthorization));
+                } catch (RuntimeException e) {
+                    if (explicitRefresh) {
+                        throw e;
+                    }
+                    // First walk: the walk is the contract, the record is a bonus. Charted with no
+                    // position; nothing reads it again except an explicit refresh or another gate.
+                    log.warn("Own record of {} not read ({}); the walk goes on without it", systemSymbol, describe(e));
+                }
+            }
+        }
+
+        /** Gives back every claim of this bundle: after the commit, or after any failure. */
+        void release() {
+            claimed.removeAll(mine);
+            mine.clear();
+        }
+
+        private boolean claim(String symbol) {
+            boolean won = claimed.add(symbol);
+            if (won) {
+                mine.add(symbol);
+            }
+            return won;
         }
 
         /** Steps 3 and 4, after the walk: the gate, then the unseen far ends. */
@@ -145,11 +183,14 @@ class SystemCharting {
             connections.addAll(farEnds);
             int reads = 0;
             for (String far : farEnds) {
+                if (reads == MAX_FAR_END_READS) {
+                    break;   // checked before the claim: a symbol this walk will not read is never claimed
+                }
+                if (!claim(far)) {
+                    continue;   // another live walk reads it, and its commit stores it
+                }
                 if (systems.hasRecord(far)) {
                     continue;
-                }
-                if (reads == MAX_FAR_END_READS) {
-                    break;
                 }
                 reads++;
                 try {

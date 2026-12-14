@@ -18,10 +18,10 @@ public final class ConcurrencyGates {
         poll(() -> calls.get() >= expected, "fetch calls reached " + expected);
     }
 
-    /** Every follower thread is WAITING with a SingleFlight.run frame: it lost the election. */
+    /** Every follower thread is WAITING with a SingleFlight.run or awaitLive frame: it lost the election. */
     public static void awaitParkedInRun(int count, List<Thread> threads) throws TimeoutException {
         poll(() -> threads.size() == count && threads.stream().allMatch(ConcurrencyGates::parkedInRun),
-                count + " followers parked in SingleFlight.run");
+                count + " followers parked in SingleFlight.run/awaitLive");
     }
 
     private static boolean parkedInRun(Thread t) {
@@ -29,7 +29,8 @@ public final class ConcurrencyGates {
             return false;
         }
         for (StackTraceElement e : t.getStackTrace()) {
-            if (e.getClassName().equals("de.vnm.navigation.service.SingleFlight") && e.getMethodName().equals("run")) {
+            if (e.getClassName().equals("de.vnm.navigation.service.SingleFlight")
+                    && (e.getMethodName().equals("run") || e.getMethodName().equals("awaitLive"))) {
                 return true;
             }
         }

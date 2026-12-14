@@ -36,11 +36,11 @@ build-script change working on both.
 | `introspection/IntrospectionClient`, `CenterAnswerParser`, `IntrospectionSettings` | The one POST to auth-service (1 s, no retry, no cache, no redirects, 64 KiB cap); the strict reading of its answer; the two env vars | `java.net.http`, Jackson |
 | `introspection/web/*` | The Spring MVC adapter: the four declaration annotations, `Declarations` (the one place a handler's declaration is read, framework-owned handlers included), `IntrospectionInterceptor` (enforcement and the family envelope), `DeclarationAudit` (refuses to start with an undeclared handler) | `introspection`, `auth` |
 | `client/SpaceTradersClient` | Every outbound HTTP call, pagination, forwarding the caller's `Authorization` header, and the relay of st-gateway's status, message and pacing headers | `exception` |
-| `service/WaypointService` | Waypoint and system-listing cache logic, transactions; concurrent single-waypoint misses coalesced via `SingleFlight` | `client`, `repository`, `model` |
+| `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `TransactionTemplate`, no `@Transactional`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction) | `client`, `repository`, `model` |
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
 | `service/SystemService` | The known-systems read. No client, no `Session`, no other service | `repository`, `model` |
-| `service/SystemCharting` | What a first walk adds to the known-systems list: own record, gate, far-end records, in one place; reads before writes; the far-end budget `MAX_FAR_END_READS`. A plain class built by `WaypointService`, not a bean | `client`, `repository` |
+| `service/SystemCharting` | What a first walk adds to the known-systems list: own record, gate, far-end records, in one place; reads before writes; the far-end budget `MAX_FAR_END_READS`. The `claimed` set (per instance) keeps two concurrent walks from reading one record twice. A plain class built by `WaypointService`, not a bean | `client`, `repository` |
 | `service/Symbols` | Symbol parsing and validation | — |
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
@@ -106,7 +106,7 @@ Each of these is stated so a violation is visible in a diff:
 5. **A system listing is served from SQLite only when `system_fetches` has that system.**
    Rows in `waypoints` alone are never sufficient.
 6. **`deleteBySystemSymbol` is only ever called inside a transaction** that also performs
-   the inserts and the `markComplete`.
+   the inserts and the `markComplete` (the walk's one write transaction; nothing that calls `SingleFlight.run` or the game may run inside it).
 7. **Upstream rows are mapped to entities before the first write.** A malformed waypoint in
    a response must abort the refresh with the old listing still on disk.
 8. **Symbols are validated before any cache or upstream access**, on every path, by
@@ -125,7 +125,7 @@ Each of these is stated so a violation is visible in a diff:
     all.** `IntrospectionInterceptor` republishes the raw header as
     `CALLER_AUTHORIZATION_ATTRIBUTE` only on the path where auth-service vouched for it, and it
     is threaded explicitly from controller to service to client — never reconstructed,
-    never substituted, never read from ambient request state. An anonymous caller has
+    never substituted, never read from ambient request state. One exception, only the lane: concurrent system walks are coalesced (meta#274), so the flight leader's header serves every upstream call of the flight for every caller that joined it (the game token is st-gateway's, so only the queue lane is shared). An anonymous caller has
     nothing to forward and the call goes out bare; that is correct, and lands in the
     background lane. The failure mode this guards is invisible at runtime: st-gateway
     answers a lane-less call perfectly well, just slowly and behind the autopilot.
@@ -139,7 +139,7 @@ Each of these is stated so a violation is visible in a diff:
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
-16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
+16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read, except that a far end or an own record another live walk has claimed is skipped and that walk's commit stores it (if that walk fails the record stays unread until the next event: the accepted miss); a walk claims a far end only when it is about to read it, never one beyond the cap; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
 
 ## Critical sequences
 
@@ -159,12 +159,17 @@ credential: visitor or `401` → one call to auth-service → `401` / `403` / `5
 `Session` + raw header published → controller. Error and async dispatches skip the
 interceptor; they continue a request already decided.
 
-**System refresh, in order and inside one transaction.** (first walk or explicit refresh only)
-own record (`SystemCharting.begin`, before any page) → fetch every page → map all nodes to
-entities → `SystemCharting.readAround` (gate, far ends; every read of the bundle ends here) →
-`deleteBySystemSymbol` → `upsert` each → `markComplete` → `SystemCharting.write`. Nothing is
-written before the last read returned. Reordering the walk's own last three steps
-reintroduces a bug that has already been fixed once.
+**System walk, in order; reads outside any transaction, one short write transaction.** Validate the
+symbol → a GET of a system with a `system_fetches` row is served from SQLite (no session, no flight) →
+`LiveFetch.requireSession` → `walks.run` (its leader re-checks the marker first, for a GET without forceRefresh) (key `<system>` for a GET, `<system>#refresh` for a POST) →
+the leader: (first walk or explicit refresh only) `SystemCharting.bundle(...).readOwn()` (own record,
+before any page) → pages through `pageFlights.run(system)` (shared by GET and POST) → map all nodes to
+entities → `readAround` (gate, far ends; every read of the bundle ends here) → **transaction**:
+`deleteBySystemSymbol` → `upsert` each → `markComplete` → `write` → commit → `release()` of the
+bundle's claims (in a `finally`, so also on any failure). Nothing is written before the last read
+returned. Reordering the walk's own last three steps reintroduces a bug that has already been fixed
+once. `getWaypoint` calls `awaitLive` on both walk keys before its own flight, so a single-waypoint
+miss of a walking system waits for the walk and then hits the cache.
 
 **Pagination.** Request `page=n&limit=20` until a page returns fewer than 20 items, or
 until `meta.total` — when present and non-zero — is covered, or until the 500-page cap.
@@ -212,7 +217,7 @@ Eight levels, deliberately:
 | Real HTTP stub of auth-service | `IntrospectionClientTest` | The introspection wire: body cap, redirects, encoding. `StubCenter` is the JDK's `com.sun.net.httpserver`. |
 | `@WebMvcTest` + real interceptor | `RouteAuthorizationTest`, `AdapterRoutingTest` | This service's declarations on its real routes, and how Spring's routing (HEAD, OPTIONS, preflight, trailing slash, case, parameters) binds them. Against `TestCenter`, a shared `StubCenter` with a table of test tokens. No stub verifier, no signed tokens. |
 | Context runner | `DeclarationAuditTest` | The startup refusal: an undeclared handler, a public mutation, a missing env var. |
-| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ServedApplicationAuthorizationTest` | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
+| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest` | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
 
 Notes that will save time:
 
@@ -253,7 +258,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 449 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 465 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions

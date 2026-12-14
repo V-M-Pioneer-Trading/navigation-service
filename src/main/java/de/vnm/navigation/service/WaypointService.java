@@ -13,7 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -43,6 +44,7 @@ import java.util.Optional;
 public class WaypointService {
 
     private static final Logger log = LoggerFactory.getLogger(WaypointService.class);
+    private static final String REFRESH_SUFFIX = "#refresh";
 
     private final WaypointRepository repository;
     private final SystemCacheRepository systemCache;
@@ -50,12 +52,23 @@ public class WaypointService {
     private final SystemCharting charting;
     private final CachedJson json;
     private final SingleFlight<JsonNode> flight = new SingleFlight<>();
+    /** The upstream page reads of a system: one per system at a time, for every walk (GET or POST). */
+    private final SingleFlight<List<JsonNode>> pageFlights = new SingleFlight<>();
+    /**
+     * A whole walk, read to commit. Key {@code <system>} for every GET, {@code <system>#refresh}
+     * for a POST: the two have different outcome rules (best effort vs all or nothing), so
+     * neither takes the other's outcome; both share the pages through {@link #pageFlights}.
+     */
+    private final SingleFlight<List<JsonNode>> walks = new SingleFlight<>();
+    private final TransactionTemplate transaction;
 
     public WaypointService(WaypointRepository repository,
                            SystemCacheRepository systemCache,
                            SpaceTradersClient spaceTradersClient,
                            SystemRepository systems,
-                           ObjectMapper objectMapper) {
+                           ObjectMapper objectMapper,
+                           PlatformTransactionManager transactionManager) {
+        this.transaction = new TransactionTemplate(transactionManager);
         this.repository = repository;
         this.systemCache = systemCache;
         this.spaceTradersClient = spaceTradersClient;
@@ -88,6 +101,11 @@ public class WaypointService {
         }
 
         LiveFetch.requireSession(session, context);
+        // A walk of this system that is running now will store this row: wait for it, then the
+        // in-flight recheck below finds it and no game call is made. Also on forceRefresh,
+        // so a refresh lands after the walk and the walk's commit cannot overwrite it.
+        walks.awaitLive(systemSymbol);
+        walks.awaitLive(systemSymbol + REFRESH_SUFFIX);
         // Concurrent misses for one symbol share one upstream call, mapping and upsert.
         return flight.run(symbol, () -> {
             if (!forceRefresh) {
@@ -107,14 +125,14 @@ public class WaypointService {
     /**
      * Return every waypoint in a system, fetching the whole system on cache miss.
      *
-     * <p>Transactional: the refresh replaces the system's rows, and a failure part-way
-     * through must leave the previous listing intact rather than a half-written one.
+     * <p>The upstream reads run outside any transaction and are shared by concurrent walks of
+     * the system; only the write is transactional: the refresh replaces the system's rows, and a
+     * failure part-way through must leave the previous listing intact rather than a half-written one.
      *
      * @param forceRefresh        when {@code true}, bypass the cache and re-walk the system
      * @param callerAuthorization the caller's inbound {@code Authorization} header, forwarded
      *                            unchanged on every page of the walk
      */
-    @Transactional
     public List<JsonNode> getWaypointsBySystem(String systemSymbol, Session session,
                                                boolean forceRefresh, String callerAuthorization) {
         return walkSystem(systemSymbol, session, forceRefresh, false, callerAuthorization);
@@ -124,39 +142,68 @@ public class WaypointService {
                                       boolean explicitRefresh, String callerAuthorization) {
         Symbols.requireSystem(systemSymbol);
         String context = "system " + systemSymbol;
-        // An explicit refresh never reads the marker (so the bundle runs): it walks, and charts, regardless.
-        boolean hasMarker = !explicitRefresh && systemCache.isComplete(systemSymbol);
 
-        if (!forceRefresh && hasMarker) {
-            List<WaypointEntity> cached = repository.findBySystemSymbol(systemSymbol);
-            log.debug("Cache hit for {} ({} waypoints)", context, cached.size());
-            return cached.stream()
-                         .map(e -> json.read(e.getRawJson(), "waypoint " + e.getSymbol()))
-                         .toList();
+        if (!forceRefresh && systemCache.isComplete(systemSymbol)) {
+            return cachedListing(systemSymbol, context);
         }
 
+        // Before joining or leading any flight: an anonymous caller never takes a session's result.
         LiveFetch.requireSession(session, context);
-        log.debug("Cache miss for {} — fetching all waypoints from SpaceTraders", context);
+        String key = explicitRefresh ? systemSymbol + REFRESH_SUFFIX : systemSymbol;
+        // The leader's header serves every upstream call of the flight, and followers get its list or its error.
+        return walks.run(key, () -> {
+            if (!forceRefresh && systemCache.isComplete(systemSymbol)) {
+                // A flight that finished just before this one was elected has stored the listing.
+                return cachedListing(systemSymbol, context);
+            }
+            return lead(systemSymbol, context, explicitRefresh, callerAuthorization);
+        });
+    }
+
+    private List<JsonNode> cachedListing(String systemSymbol, String context) {
+        List<WaypointEntity> cached = repository.findBySystemSymbol(systemSymbol);
+        log.debug("Cache hit for {} ({} waypoints)", context, cached.size());
+        return cached.stream()
+                     .map(e -> json.read(e.getRawJson(), "waypoint " + e.getSymbol()))
+                     .toList();
+    }
+
+    /** One walk, every read outside the transaction, then one short write transaction. */
+    private List<JsonNode> lead(String systemSymbol, String context, boolean explicitRefresh,
+                                String callerAuthorization) {
         // The one place the known-systems step (meta#201) runs: only on a first walk or an
         // explicit refresh. A forceRefresh GET of a system with a marker stays a plain walk.
+        boolean hasMarker = !explicitRefresh && systemCache.isComplete(systemSymbol);
         SystemCharting.Bundle chart = hasMarker
-                ? null : charting.begin(systemSymbol, explicitRefresh, callerAuthorization);
-        List<JsonNode> fetched = spaceTradersClient.fetchWaypointsBySystem(systemSymbol, callerAuthorization);
+                ? null : charting.bundle(systemSymbol, explicitRefresh, callerAuthorization);
+        try {
+            if (chart != null) {
+                chart.readOwn();
+            }
+            log.debug("Cache miss for {} — fetching all waypoints from SpaceTraders", context);
+            List<JsonNode> fetched = pageFlights.run(systemSymbol,
+                    () -> spaceTradersClient.fetchWaypointsBySystem(systemSymbol, callerAuthorization));
 
-        // Map before writing: an unusable waypoint in the response aborts the refresh
-        // while the previously cached listing is still on disk.
-        List<WaypointEntity> rows = fetched.stream().map(this::toEntity).toList();
-        if (chart != null) {
-            chart.readAround(fetched);
+            // Map before writing: an unusable waypoint in the response aborts the refresh
+            // while the previously cached listing is still on disk.
+            List<WaypointEntity> rows = fetched.stream().map(this::toEntity).toList();
+            if (chart != null) {
+                chart.readAround(fetched);
+            }
+            transaction.executeWithoutResult(status -> {
+                repository.deleteBySystemSymbol(systemSymbol);
+                rows.forEach(repository::upsert);
+                systemCache.markComplete(systemSymbol);
+                if (chart != null) {
+                    chart.write();
+                }
+            });
+            return fetched;
+        } finally {
+            if (chart != null) {
+                chart.release();   // after the commit, or after any failure
+            }
         }
-        repository.deleteBySystemSymbol(systemSymbol);
-        rows.forEach(repository::upsert);
-        systemCache.markComplete(systemSymbol);
-        if (chart != null) {
-            chart.write();
-        }
-
-        return fetched;
     }
 
     /** Force-refresh a single waypoint from SpaceTraders and update the cache. */
@@ -167,10 +214,8 @@ public class WaypointService {
     /**
      * Force-refresh every waypoint in a system and replace the cached listing.
      *
-     * <p>Transactional for the same reason as {@link #getWaypointsBySystem}; it also has to
-     * carry the annotation itself, because a self-call would not go through the proxy.
+     * <p>Reads outside the transaction and writes inside one, as {@link #getWaypointsBySystem}.
      */
-    @Transactional
     public List<JsonNode> refreshWaypointsBySystem(String systemSymbol, Session session,
                                                    String callerAuthorization) {
         return walkSystem(systemSymbol, session, true, true, callerAuthorization);

@@ -108,7 +108,7 @@ stateDiagram-v2
     Empty --> Partial: GET /waypoints/{symbol} caches one waypoint
     Empty --> Complete: GET or POST on the system listing walks every page
     Partial --> Complete: GET or POST on the system listing walks every page
-    Complete --> Complete: forceRefresh - rows replaced in one transaction
+    Complete --> Complete: forceRefresh - rows replaced in one write transaction
 
     note right of Partial
         Listing requests still go upstream here.
@@ -117,13 +117,14 @@ stateDiagram-v2
 ```
 
 The replacement in the `Complete` state is transactional: the delete of the old rows, the
-insert of the new ones and the marker update either all land or none do.
+insert of the new ones and the marker update either all land or none do. Only that write runs
+in a transaction; every upstream read of a walk happens before it, outside any transaction.
 
 
 ### What a first walk costs: the known-systems list
 
 `GET /api/navigation/v1/systems` never calls SpaceTraders. What it lists is filled by the
-walk of a system, in the same transaction, on exactly two events: a session read of a system
+walk of a system (its write phase, in the same transaction as the walk's own rows), on exactly two events: a session read of a system
 that has no `system_fetches` row (its first walk), and `POST .../waypoints/refresh`. A
 `forceRefresh` read of a system that is already walked stays a plain walk. Everything else
 (a second read, a second ship, a poll of the list, a retry) costs the game nothing, and there
@@ -150,9 +151,22 @@ system's gate listing it). A failed own record leaves a null position (the far e
 gate are still read); a failed gate leaves `connections: []` and reads no far end. An **explicit
 refresh** is all or nothing: a failing record, walk or gate read fails
 the request and changes nothing. A failing far end only stops the far-end reads. The walk holds
-the single database connection while it reads
-(the cost of the existing transaction, see meta#274 and meta#275), roughly 16 requests at
-st-gateway's pace in the worst case.
+no database connection while it reads, so a slow walk blocks no other request; roughly 16
+requests at st-gateway's pace in the worst case.
+
+Concurrent walks share these reads (meta#274). Callers of one system that arrive together (GET
+and POST alike) cost one walk of pages; callers of the same kind (all the GETs, or all the
+POSTs) share one whole walk and its outcome, including its error. The one place the reads of two kinds add up: a
+first-walk GET and a POST of the same *unwalked* system arriving together make the pages once, the
+gate once per walk (so at most twice) and each far end once, and the own record twice when the GET
+reads it first (the POST always reads its own) or once when the POST got there first. One POST
+alone costs pages + own record + gate + far ends; together the worst case is 2 requests over that
+(pinned by `WalkCoalescingIntegrationTest`). Both requests succeed or fail as they would alone: a
+gate failing fails the POST only. A GET never takes a POST's
+outcome and a POST never takes a GET's, because the first is best effort and the second all or
+nothing. A system whose record another walk in flight has already taken is skipped, not read
+twice and not waited for: that walk's commit stores it (if that walk fails, the record stays
+unread until the next event that reads it).
 
 ## Authentication
 
@@ -406,14 +420,22 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   request for a system walks every page before answering, which on a large system is
   several upstream calls in one request.
 - **Single writer.** The Hikari pool is fixed at one connection because SQLite tolerates
-  concurrent writers poorly. Under load, writes serialise; a slow refresh blocks other
-  writes.
+  concurrent writers poorly. Under load, writes serialise. A slow walk no longer holds the
+  connection or blocks reads (its upstream reads run outside any transaction); only its short
+  write does.
 - **Concurrent misses are coalesced, with a shared fate.** Simultaneous live fetches for the same uncached
   waypoint share one upstream call: followers wait for the leader's result, so they ride its lane (an
   operator joining an automation leader waits in `background`) and receive its error, including a
   429 `Retry-After`. There is no follower timeout: `SpaceTradersClient` sets no read timeout, so a
-  half-open gateway connection would hold that waypoint until restart. System listings and
-  other instances are not coalesced.
+  half-open gateway connection would hold that waypoint until restart. System listings are
+  coalesced the same way (see "What a first walk costs"), within one instance only, with these
+  consequences: the flight leader's `Authorization` header is used for every upstream call of the
+  flight, and followers ride its lane and its error (including a 429 `Retry-After`); a joiner may
+  get pages that began a few seconds before it arrived (bounded by one walk); a plain GET of a
+  walked system during a refresh answers the old listing at once instead of waiting for the new
+  one; a first-walk GET and a POST of the same unwalked system make the charting reads of both
+  (a far end is read once; a gate, and the POST's own record, may be read twice: at most 2 requests over one POST); a single-waypoint miss waits for a walk of
+  its system that is running. Other instances do not coalesce (meta#275).
 - **The system-completeness marker does not survive a schema-less migration.** A database
   from before `system_fetches` existed has waypoint rows but no markers, so the first
   listing per system after upgrading re-walks that system once. This is correct, just not

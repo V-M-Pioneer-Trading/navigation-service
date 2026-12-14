@@ -43,7 +43,8 @@ class WaypointServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new WaypointService(repository, systemCache, spaceTradersClient, systems, objectMapper);
+        service = new WaypointService(repository, systemCache, spaceTradersClient, systems, objectMapper,
+                mock(org.springframework.transaction.PlatformTransactionManager.class));
         lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
                 "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
     }
