@@ -131,6 +131,76 @@ class SingleFlightTest {
     }
 
     @Test
+    void awaitLive_returnsAtOnceWhenNothingIsInFlight_andRegistersNothing() {
+        flight.awaitLive("k");
+
+        // no entry was registered: the next run is a leader of its own
+        assertThat(flight.run("k", () -> "own")).isEqualTo("own");
+    }
+
+    @Test
+    void awaitLive_waitsForTheLiveEntry_runsNoFetchOfItsOwn_andLeavesNothingBehind() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newCachedThreadPool(r -> daemon(r));
+        try {
+            Future<String> leader = pool.submit(() -> flight.run("k", () -> {
+                calls.incrementAndGet();
+                await(release);
+                return "walk";
+            }));
+            awaitCalls(calls, 1);
+            List<Thread> waiters = new java.util.concurrent.CopyOnWriteArrayList<>();
+            Future<?> waiter = pool.submit(() -> {
+                waiters.add(Thread.currentThread());
+                flight.awaitLive("k");
+                return null;
+            });
+            awaitParkedInRun(1, waiters);
+            assertThat(waiter.isDone()).isFalse();
+            release.countDown();
+
+            waiter.get(10, TimeUnit.SECONDS);
+            assertThat(leader.get(10, TimeUnit.SECONDS)).isEqualTo("walk");
+            assertThat(calls).hasValue(1);
+            assertThat(flight.run("k", () -> "fresh")).isEqualTo("fresh");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void awaitLive_ignoresHowTheLiveEntryEnded() throws Exception {
+        ApiException boom = new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down");
+        AtomicInteger calls = new AtomicInteger();
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newCachedThreadPool(r -> daemon(r));
+        try {
+            Future<String> leader = pool.submit(() -> flight.run("k", () -> {
+                calls.incrementAndGet();
+                await(release);
+                throw boom;
+            }));
+            awaitCalls(calls, 1);
+            List<Thread> waiters = new java.util.concurrent.CopyOnWriteArrayList<>();
+            Future<?> waiter = pool.submit(() -> {
+                waiters.add(Thread.currentThread());
+                flight.awaitLive("k");
+                return null;
+            });
+            awaitParkedInRun(1, waiters);
+            release.countDown();
+
+            waiter.get(10, TimeUnit.SECONDS);   // returns normally, the failure is the leader's
+            assertThatThrownBy(() -> leader.get(10, TimeUnit.SECONDS)).cause().isSameAs(boom);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void error_isRethrownAndClearsTheKey() {
         AssertionError err = new AssertionError("fatal");
 

@@ -45,6 +45,22 @@ final class SingleFlight<T> {
         }
     }
 
+    /**
+     * Waits for the entry that is live for {@code key} right now and ignores how it ended;
+     * returns at once when there is none. Never registers an entry, never runs a fetch.
+     */
+    void awaitLive(String key) {
+        CompletableFuture<T> live = calls.get(key);
+        if (live == null) {
+            return;
+        }
+        try {
+            live.join();
+        } catch (CompletionException ignored) {
+            // the caller only wants the walk to be over; its outcome is its own callers' business
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static <E extends Throwable> E sneaky(Throwable t) throws E {
         throw (E) t;

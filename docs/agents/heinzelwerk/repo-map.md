@@ -78,7 +78,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - Regression test per bug fix; `@MockitoBean`, not `@MockBean`. `CLAUDE.md:284-285,209-210`
 
 ## Traps
-- System listing served only if `system_fetches` has the system; refresh = map all, delete, upsert, markComplete in one `@Transactional`. `src/main/java/de/vnm/navigation/service/WaypointService.java:113-135`
+- System listing served only if `system_fetches` has the system; a walk reads (own record, pages, gate, far ends) outside any transaction, maps all, then delete, upsert, markComplete in one `TransactionTemplate` write; concurrent walks of a system are coalesced (`walks`, `pageFlights`). `src/main/java/de/vnm/navigation/service/WaypointService.java:141-210`
 - A verified session that forwards no Authorization silently drops to the background lane. `CLAUDE.md:69-72,119-126`
 - Every `@WebMvcTest`/`@SpringBootTest` needs `AUTH_INTROSPECTION_*` via `TestCenter.register` or the context won't start. `CLAUDE.md:211-215`
 - Hikari pool 1, `connection-timeout` 30 s: a second connection while one is checked out blocks 30 s, then fails; same-transaction `JdbcTemplate` calls reuse it. `CLAUDE.md:227-228`
