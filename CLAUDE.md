@@ -125,7 +125,7 @@ Each of these is stated so a violation is visible in a diff:
     all.** `IntrospectionInterceptor` republishes the raw header as
     `CALLER_AUTHORIZATION_ATTRIBUTE` only on the path where auth-service vouched for it, and it
     is threaded explicitly from controller to service to client — never reconstructed,
-    never substituted, never read from ambient request state. An anonymous caller has
+    never substituted, never read from ambient request state. One exception, only the lane: concurrent system walks are coalesced (meta#274), so the flight leader's header serves every upstream call of the flight for every caller that joined it (the game token is st-gateway's, so only the queue lane is shared). An anonymous caller has
     nothing to forward and the call goes out bare; that is correct, and lands in the
     background lane. The failure mode this guards is invisible at runtime: st-gateway
     answers a lane-less call perfectly well, just slowly and behind the autopilot.
@@ -139,7 +139,7 @@ Each of these is stated so a violation is visible in a diff:
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
-16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
+16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read, except that a far end or an own record another live walk has claimed is skipped and that walk's commit stores it (if that walk fails the record stays unread until the next event: the accepted miss); a walk claims a far end only when it is about to read it, never one beyond the cap; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
 
 ## Critical sequences
 
@@ -161,7 +161,7 @@ interceptor; they continue a request already decided.
 
 **System walk, in order; reads outside any transaction, one short write transaction.** Validate the
 symbol → a GET of a system with a `system_fetches` row is served from SQLite (no session, no flight) →
-`LiveFetch.requireSession` → `walks.run` (key `<system>` for a GET, `<system>#refresh` for a POST) →
+`LiveFetch.requireSession` → `walks.run` (its leader re-checks the marker first, for a GET without forceRefresh) (key `<system>` for a GET, `<system>#refresh` for a POST) →
 the leader: (first walk or explicit refresh only) `SystemCharting.bundle(...).readOwn()` (own record,
 before any page) → pages through `pageFlights.run(system)` (shared by GET and POST) → map all nodes to
 entities → `readAround` (gate, far ends; every read of the bundle ends here) → **transaction**:

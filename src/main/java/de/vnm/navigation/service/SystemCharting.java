@@ -30,6 +30,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * the walk pages, plus one system read (skipped when the record is stored and the call is not
  * an explicit refresh), plus one gate read (only a charted, finished gate), plus at most
  * {@link #MAX_FAR_END_READS} reads of unseen far ends. No retry, no timer, no cache expiry.
+ * A record that another live walk has claimed (a far end, or this system's own record on a first
+ * walk) is skipped, not read twice and not waited for: the claimant's commit stores it. If the
+ * claimant fails, that record stays unread until the next event that reads it (an explicit
+ * refresh, or a gate listing it). A walk claims a far end only when it is about to read it.
  *
  * <p>All reads happen before any write. On a first walk only the walk is all or nothing: a
  * failing own-record or gate read (a gate answering 400 or 404 is final, the same result) is
@@ -179,16 +183,14 @@ class SystemCharting {
             connections.addAll(farEnds);
             int reads = 0;
             for (String far : farEnds) {
+                if (reads == MAX_FAR_END_READS) {
+                    break;   // checked before the claim: a symbol this walk will not read is never claimed
+                }
                 if (!claim(far)) {
                     continue;   // another live walk reads it, and its commit stores it
                 }
                 if (systems.hasRecord(far)) {
                     continue;
-                }
-                if (reads == MAX_FAR_END_READS) {
-                    claimed.remove(far);   // not read, so not ours to hold
-                    mine.remove(far);
-                    break;
                 }
                 reads++;
                 try {

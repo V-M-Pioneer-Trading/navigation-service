@@ -46,6 +46,7 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -283,6 +284,14 @@ class WalkCoalescingIntegrationTest {
         assertThat(b.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), any());
         verify(client, times(1)).fetchWaypointsBySystem(eq("X1-BB11"), any());
+        // both walks committed: both listed with their positions, both listings stored
+        JsonNode known = mapper.readTree(perform(get(BASE + "/systems")).getContentAsString(StandardCharsets.UTF_8));
+        assertThat(known.path("data").findParents("symbol").stream()
+                .filter(e -> e.path("symbol").asText().matches("X1-(AA|BB)11")).count()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-BB11'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM waypoints WHERE system_symbol IN ('X1-AA11','X1-BB11')",
+                Integer.class)).isEqualTo(2);
     }
 
     // ── d: AC4 ─────────────────────────────────────────────────────────────────────────────
@@ -506,6 +515,46 @@ class WalkCoalescingIntegrationTest {
         verify(client, times(1)).fetchSystem("X1-BB11", AUTH);
     }
 
+    /**
+     * A far end beyond the 10-read cap is never claimed. X is the 11th unseen far end of Y's gate.
+     * Before the fix Y claimed X and parked in hasRecord(X) before noticing the cap, so X's own
+     * first walk lost the claim, skipped its record, and Y then gave the claim back: nobody read X.
+     */
+    @Test
+    void aFarEndBeyondTheCapIsNeverClaimed_soItsOwnFirstWalkStillReadsItsRecord() throws Exception {
+        List<String> ends = new ArrayList<>();
+        for (int i = 10; i < 20; i++) {
+            ends.add("X1-Z" + i + "-G1");
+            record("X1-Z" + i, "NEBULA", i, i);
+        }
+        ends.add("X1-ZZ99-G1");   // sorts last: the 11th
+        walk("X1-YY11", gate("X1-YY11-I1", false));
+        record("X1-YY11", "RED_STAR", 1, 1);
+        gateAnswers("X1-YY11", "X1-YY11-I1", ends.toArray(String[]::new));
+        walk("X1-ZZ99", wp("X1-ZZ99-A1", "PLANET"));
+        record("X1-ZZ99", "NEBULA", 9, 9);
+        Hold probe = hold();
+        org.mockito.Mockito.doAnswer(inv -> probe.hold(() -> {
+            try {
+                return inv.callRealMethod();
+            } catch (Throwable t) {
+                throw new IllegalStateException(t);
+            }
+        })).when(systemRepository).hasRecord("X1-ZZ99");
+
+        Future<MockHttpServletResponse> y = async(sessionGet("X1-YY11"), null);
+        // red: Y is parked in hasRecord(X); green: Y finished without ever asking about X
+        ConcurrencyGates.poll(() -> probe.started() == 1 || y.isDone(), "Y got past its ten far ends");
+        Future<MockHttpServletResponse> x = async(sessionGet("X1-ZZ99"), null);
+        ConcurrencyGates.poll(() -> x.isDone() || y.isDone(), "X's walk skipped its record (red) or Y finished (green)");
+        probe.release();
+
+        assertThat(y.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+        assertThat(x.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+        verify(client, times(1)).fetchSystem("X1-ZZ99", AUTH);
+        verify(client, times(10)).fetchSystem(startsWith("X1-Z1"), any());
+    }
+
     // ── h: a single waypoint waits for the walk of its system ─────────────────────────────
 
     @Test
@@ -568,6 +617,10 @@ class WalkCoalescingIntegrationTest {
                 throw new IllegalStateException(e);
             }
             return result.get();
+        }
+
+        int started() {
+            return started.get();
         }
 
         void awaitStarted(int calls) throws TimeoutException {
