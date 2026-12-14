@@ -200,6 +200,7 @@ class WalkCoalescingIntegrationTest {
                 assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(9);
                 verify(client, times(1)).fetchSystem("X1-F100", AUTH);
             }
+            verifyNoMoreInteractions(client);   // P1: no more game requests than one POST's budget
         }
     }
 
@@ -225,6 +226,8 @@ class WalkCoalescingIntegrationTest {
         verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
         verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
         assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(9);
+        verify(client, times(1)).fetchSystem("X1-F100", AUTH);
+        verifyNoMoreInteractions(client);   // P1: one POST's budget in total
     }
 
     @Test
@@ -299,6 +302,73 @@ class WalkCoalescingIntegrationTest {
 
         assertThat(walker.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), any());
+    }
+
+    // ── j: P2, a first-walk GET and a POST of one UNWALKED system ─────────────────────────
+
+    /**
+     * Worst case pinned (README, "What a first walk costs"): the pages once; the own record twice
+     * when the GET reads it first (the POST always reads its own) and once when the POST claimed it
+     * first (the GET skips); the gate once per walk; each far end once. One POST alone costs
+     * pages + record + gate + far end = 4; together the total is 6 or 5: at most 2 over.
+     */
+    @Test
+    void aFirstWalkReadAndARefreshOfOneUnwalkedSystem_pagesOnce_andAtMostTwoRequestsOverOnePost() throws Exception {
+        for (boolean getFirst : List.of(true, false)) {
+            emptyTheStore();
+            reset(client);
+            holds.clear();
+            Hold pages = hold();
+            walkHeld("X1-AA11", pages, gate("X1-AA11-I1", false), wp("X1-AA11-A1", "PLANET"));
+            record("X1-AA11", "RED_STAR", 1, 1);
+            gateAnswers("X1-AA11", "X1-AA11-I1", "X1-F100-G1");
+            record("X1-F100", "NEBULA", 5, 5);
+
+            Future<MockHttpServletResponse> first = async(getFirst ? sessionGet("X1-AA11") : refreshPost("X1-AA11", AUTH), null);
+            pages.awaitStarted(1);
+            List<Thread> followers = new CopyOnWriteArrayList<>();
+            Future<MockHttpServletResponse> second = async(getFirst ? refreshPost("X1-AA11", AUTH) : sessionGet("X1-AA11"), followers);
+            ConcurrencyGates.awaitParkedInRun(1, followers);
+            pages.release();
+
+            assertThat(first.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+            assertThat(second.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+            verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+            verify(client, times(getFirst ? 2 : 1)).fetchSystem("X1-AA11", AUTH);
+            verify(client, times(2)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
+            verify(client, times(1)).fetchSystem("X1-F100", AUTH);
+            verifyNoMoreInteractions(client);
+        }
+    }
+
+    @Test
+    void aFirstWalkReadSurvivesTheGateFailureThatFailsTheRefreshOfTheSameUnwalkedSystem() throws Exception {
+        for (boolean getFirst : List.of(true, false)) {
+            emptyTheStore();
+            reset(client);
+            holds.clear();
+            Hold pages = hold();
+            walkHeld("X1-AA11", pages, gate("X1-AA11-I1", false), wp("X1-AA11-A1", "PLANET"));
+            record("X1-AA11", "RED_STAR", 1, 1);
+            when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no"));
+
+            Future<MockHttpServletResponse> first = async(getFirst ? sessionGet("X1-AA11") : refreshPost("X1-AA11", AUTH), null);
+            pages.awaitStarted(1);
+            List<Thread> followers = new CopyOnWriteArrayList<>();
+            Future<MockHttpServletResponse> second = async(getFirst ? refreshPost("X1-AA11", AUTH) : sessionGet("X1-AA11"), followers);
+            ConcurrencyGates.awaitParkedInRun(1, followers);
+            pages.release();
+
+            Future<MockHttpServletResponse> get = getFirst ? first : second;
+            Future<MockHttpServletResponse> post = getFirst ? second : first;
+            assertThat(get.get(10, TimeUnit.SECONDS).getStatus()).as("GET getFirst=" + getFirst).isEqualTo(200);
+            assertThat(post.get(10, TimeUnit.SECONDS).getStatus()).as("POST getFirst=" + getFirst).isEqualTo(503);
+            verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
+            verify(client, times(2)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
+            verify(client, never()).fetchSystem(eq("X1-F100"), any());   // no far end hangs off a failed gate
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_fetches WHERE system_symbol = 'X1-AA11'", Integer.class))
+                    .isEqualTo(1);   // the GET's walk committed; the POST wrote nothing
+        }
     }
 
     // ── e: AC5, shared fate ────────────────────────────────────────────────────────────────

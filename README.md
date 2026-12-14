@@ -156,7 +156,13 @@ requests at st-gateway's pace in the worst case.
 
 Concurrent walks share these reads (meta#274). Callers of one system that arrive together (GET
 and POST alike) cost one walk of pages; callers of the same kind (all the GETs, or all the
-POSTs) share one whole walk and its outcome, including its error. A GET never takes a POST's
+POSTs) share one whole walk and its outcome, including its error. The one place the reads of two kinds add up: a
+first-walk GET and a POST of the same *unwalked* system arriving together make the pages once, the
+gate once per walk (so at most twice) and each far end once, and the own record twice when the GET
+reads it first (the POST always reads its own) or once when the POST got there first. One POST
+alone costs pages + own record + gate + far ends; together the worst case is 2 requests over that
+(pinned by `WalkCoalescingIntegrationTest`). Both requests succeed or fail as they would alone: a
+gate failing fails the POST only. A GET never takes a POST's
 outcome and a POST never takes a GET's, because the first is best effort and the second all or
 nothing. A system whose record another walk in flight has already taken is skipped, not read
 twice and not waited for: that walk's commit stores it (if that walk fails, the record stays
@@ -428,7 +434,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   get pages that began a few seconds before it arrived (bounded by one walk); a plain GET of a
   walked system during a refresh answers the old listing at once instead of waiting for the new
   one; a first-walk GET and a POST of the same unwalked system make the charting reads of both
-  (a record is read once, a gate may be read twice); a single-waypoint miss waits for a walk of
+  (a far end is read once; a gate, and the POST's own record, may be read twice: at most 2 requests over one POST); a single-waypoint miss waits for a walk of
   its system that is running. Other instances do not coalesce (meta#275).
 - **The system-completeness marker does not survive a schema-less migration.** A database
   from before `system_fetches` existed has waypoint rows but no markers, so the first
