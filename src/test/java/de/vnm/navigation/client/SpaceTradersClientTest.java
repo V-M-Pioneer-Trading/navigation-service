@@ -52,7 +52,7 @@ class SpaceTradersClientTest {
     void setUp() {
         RestClient.Builder builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
-        client = new SpaceTradersClient(builder, new ObjectMapper(), BASE);
+        client = new SpaceTradersClient(builder.baseUrl(BASE).build(), new ObjectMapper());
     }
 
     /**

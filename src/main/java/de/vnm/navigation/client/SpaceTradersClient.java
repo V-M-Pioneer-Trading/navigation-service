@@ -5,7 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.ClientHttpRequestFactorySettings;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -16,6 +19,7 @@ import org.springframework.web.client.RestClientException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -87,14 +91,46 @@ public class SpaceTradersClient {
     private static final List<String> FORWARDED_HEADERS =
             List.of("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset");
 
+    /**
+     * How long one request to st-gateway may wait for an answer before it is given up as
+     * {@code 504}. It is per HTTP request, so a system walk gets it once per page.
+     *
+     * <p>Basis: st-gateway retries a 429 itself, at most {@code MAX_RETRIES} 5 times with a
+     * {@code MAX_RETRY_DELAY_MS} of 30 s, and each retry re-enters its queue (st-gateway
+     * README, config table). That is 150 s of backoff for one proxied GET; a further 150 s
+     * covers queue waits and the upstream round trips of up to six attempts. The gateway's
+     * queue itself is unbounded, so this is a deliberate cap, not a proof that nothing
+     * slower is legitimate. It is a fixed constant on purpose: no property, no environment
+     * variable.
+     *
+     * <p>The request factory is the one Spring Boot detects, which here is the JDK
+     * {@code HttpClient}; its per-request timeout bounds the wait for the response headers.
+     * A gateway that sends headers and then stalls mid-body is not cut by it.
+     */
+    static final Duration READ_TIMEOUT = Duration.ofSeconds(300);
+
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
 
+    @Autowired
     public SpaceTradersClient(
             RestClient.Builder builder,
             ObjectMapper objectMapper,
             @Value("${spacetraders.base-url}") String baseUrl) {
-        this.restClient = builder.baseUrl(baseUrl).build();
+        this(builder, objectMapper, baseUrl, READ_TIMEOUT);
+    }
+
+    /** Same as the public constructor, with the read timeout chosen by the caller (tests). */
+    SpaceTradersClient(RestClient.Builder builder, ObjectMapper objectMapper, String baseUrl, Duration readTimeout) {
+        this(builder.baseUrl(baseUrl)
+                .requestFactory(ClientHttpRequestFactoryBuilder.detect()
+                        .build(ClientHttpRequestFactorySettings.defaults().withReadTimeout(readTimeout)))
+                .build(), objectMapper);
+    }
+
+    /** Takes a ready client and leaves its request factory alone (mock-server tests). */
+    SpaceTradersClient(RestClient restClient, ObjectMapper objectMapper) {
+        this.restClient = restClient;
         this.objectMapper = objectMapper;
     }
 
