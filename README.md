@@ -370,7 +370,7 @@ envelope and `application/json` (see [Authentication](#authentication)).
 | `403`  | A verified session without `universe:refresh` on a refresh route (auth envelope). |
 | `503 the authentication service could not process this request` | A bearer token was presented and auth-service could not be asked (auth envelope). Distinct from st-gateway's relayed `503` below. |
 | `4xx`/`5xx` from st-gateway | Relayed unchanged, with the gateway's own message and its `Retry-After` / `X-RateLimit-*` headers. That includes `404` for a waypoint that does not exist, `429` when the shared rate budget is spent, and `503 SpaceTraders credential not configured` when auth-service holds no agent token. |
-| `504`  | st-gateway did not answer at all — unreachable, DNS failure, or a read timeout.    |
+| `504`  | st-gateway did not answer at all — unreachable, DNS failure, or no answer within the 300 s read timeout (per request; st-gateway's own retry ceiling is 5 × 30 s, plus an allowance for queue wait). |
 | `502`  | st-gateway answered with something this service could not read.                    |
 | `500`  | A cached row that can no longer be parsed (refresh the resource to clear it) — or a relayed gateway `500`. The message says which. `500 this route declares no required scope` (auth envelope) is a routing-table defect in this service, not something the caller did. |
 
@@ -426,8 +426,8 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **Concurrent misses are coalesced, with a shared fate.** Simultaneous live fetches for the same uncached
   waypoint share one upstream call: followers wait for the leader's result, so they ride its lane (an
   operator joining an automation leader waits in `background`) and receive its error, including a
-  429 `Retry-After`. There is no follower timeout: `SpaceTradersClient` sets no read timeout, so a
-  half-open gateway connection would hold that waypoint until restart. System listings are
+  429 `Retry-After`. A leader that hangs ends with `504` after the 300 s read timeout, which clears the entry and
+  releases its followers with the same `504`; the next request starts a fresh upstream call. The timeout is per request: a single-resource flight is cut after one read timeout, a system walk may take one per page, and a waypoint miss that waits on a running walk of its system may wait one read timeout per page of that walk, then its own call. System listings are
   coalesced the same way (see "What a first walk costs"), within one instance only, with these
   consequences: the flight leader's `Authorization` header is used for every upstream call of the
   flight, and followers ride its lane and its error (including a 429 `Retry-After`); a joiner may
@@ -435,7 +435,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   walked system during a refresh answers the old listing at once instead of waiting for the new
   one; a first-walk GET and a POST of the same unwalked system make the charting reads of both
   (a far end is read once; a gate, and the POST's own record, may be read twice: at most 2 requests over one POST); a single-waypoint miss waits for a walk of
-  its system that is running. Other instances do not coalesce (meta#275).
+  its system that is running. Other instances do not coalesce.
 - **The system-completeness marker does not survive a schema-less migration.** A database
   from before `system_fetches` existed has waypoint rows but no markers, so the first
   listing per system after upgrading re-walks that system once. This is correct, just not

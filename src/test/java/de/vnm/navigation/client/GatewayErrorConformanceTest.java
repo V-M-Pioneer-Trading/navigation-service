@@ -64,7 +64,7 @@ class GatewayErrorConformanceTest {
     private void runCase(JsonNode testCase, ObjectMapper mapper) {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        SpaceTradersClient client = new SpaceTradersClient(builder, mapper, BASE);
+        SpaceTradersClient client = new SpaceTradersClient(builder.baseUrl(BASE).build(), mapper);
         respondWith(server, testCase.path("gateway"));
 
         JsonNode expect = testCase.path("expect");
