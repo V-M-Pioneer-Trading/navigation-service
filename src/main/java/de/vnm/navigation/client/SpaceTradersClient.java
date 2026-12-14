@@ -104,8 +104,9 @@ public class SpaceTradersClient {
      * variable.
      *
      * <p>The request factory is the one Spring Boot detects, which here is the JDK
-     * {@code HttpClient}; its per-request timeout bounds the wait for the response headers.
-     * A gateway that sends headers and then stalls mid-body is not cut by it.
+     * {@code HttpClient} wrapped by Spring's {@code JdkClientHttpRequestFactory}. The timeout
+     * bounds the whole exchange, from send to the end of the body read, so a gateway that
+     * answers headers and then stalls mid-body is cut too.
      */
     static final Duration READ_TIMEOUT = Duration.ofSeconds(300);
 

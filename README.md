@@ -427,7 +427,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   waypoint share one upstream call: followers wait for the leader's result, so they ride its lane (an
   operator joining an automation leader waits in `background`) and receive its error, including a
   429 `Retry-After`. A leader that hangs ends with `504` after the 300 s read timeout, which clears the entry and
-  releases its followers with the same `504`; the next request starts a fresh upstream call. The timeout is per request, so a single-resource follower waits at most one read timeout, while a system walk may take one per page. System listings are
+  releases its followers with the same `504`; the next request starts a fresh upstream call. The timeout is per request: a single-resource flight is cut after one read timeout, a system walk may take one per page, and a waypoint miss that waits on a running walk of its system may wait one read timeout per page of that walk, then its own call. System listings are
   coalesced the same way (see "What a first walk costs"), within one instance only, with these
   consequences: the flight leader's `Authorization` header is used for every upstream call of the
   flight, and followers ride its lane and its error (including a 429 `Retry-After`); a joiner may
