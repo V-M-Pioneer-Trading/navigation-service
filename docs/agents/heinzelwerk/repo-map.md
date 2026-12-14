@@ -36,13 +36,14 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - ANY verified session, no scope, can force upstream fetch: `GET ?forceRefresh=true` or any cache miss only calls `requireSession`; so `universe:refresh` guards only the POST routes, not upstream fan-out (including the up-to-500-page system walk). `src/main/java/de/vnm/navigation/service/WaypointService.java:103,151`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:70-78`
 
 ## Money paths
-- No game credits, no paid API. Only upstream is st-gateway GETs on the shared rate budget. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:110-150,177-179`; `src/main/java/de/vnm/navigation/auth/Scopes.java:6-11`
-- Listing walks up to 500 pages x 20. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:67,70`
+- No game credits, no paid API. Only upstream is st-gateway GETs on the shared rate budget. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:147-221`; `src/main/java/de/vnm/navigation/auth/Scopes.java:6-11`
+- Listing walks up to 500 pages x 20. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:71,74`
+- Every st-gateway request is cut after a fixed 300 s read timeout (`READ_TIMEOUT`, per request) and answers 504; it is never re-sent. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:111`
 - No game token here; st-gateway injects it. `CLAUDE.md:81-86`
 
 ## Calls and called by
 - Calls auth-service introspect, full URL from env (read raw). `src/main/resources/application.properties:33-43`, `src/main/java/de/vnm/navigation/config/IntrospectionConfig.java:50-52`
-- Calls st-gateway `${ST_GATEWAY_URL}/proxy`. `src/main/resources/application.properties:18`; relays caller Authorization only, no X-Priority, no game token. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:187-188`
+- Calls st-gateway `${ST_GATEWAY_URL}/proxy`. `src/main/resources/application.properties:18`; relays caller Authorization only, no X-Priority, no game token. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:231-237`
 - Called by command-interface `../command-interface/src/api/config.ts:6`, automation-service `../automation-service/src/gameClients.ts:387,391`, meta compose `../meta/docker-compose.yml:206`; consumers `CLAUDE.md:178-191`
 - Vendored from meta: `src/test/resources/gateway-errors.json` (`src/test/java/de/vnm/navigation/client/GatewayErrorConformanceTest.java:33-34`); `src/test/resources/introspection/introspection.json`, sha256 pinned `src/test/resources/introspection/SOURCE.txt:5-6` and `src/test/java/de/vnm/navigation/introspection/web/IntrospectionConformanceTest.java:72`; `-text` `.gitattributes:4`
 - Exports `openapi.json` to meta `../meta/openapi/navigation-service.json` via `sync-openapi`. `.github/workflows/container.yml:237,239`, `../meta/openapi/README.md:16`
@@ -72,7 +73,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 ## Patterns
 - Exactly one auth annotation per handler; public mutation refused at startup. `src/main/java/de/vnm/navigation/introspection/web/DeclarationAudit.java:28-35`
 - New route: README route line, `RouteAuthorizationTest` case, `./gradlew openapi`. `CLAUDE.md:277-287`
-- New upstream call via `SpaceTradersClient.fetchOne`, `callerAuthorization` last param. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:177`, `CLAUDE.md:270-273`
+- New upstream call via `SpaceTradersClient.fetchOne`, `callerAuthorization` last param. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:225`, `CLAUDE.md:270-273`
 - New cached resource: `LocationDataRepository` + `CachedResourceService` subclass. `CLAUDE.md:266-269`
 - New request header goes into the CORS allow-list. `src/main/java/de/vnm/navigation/config/CorsConfig.java:29`
 - Regression test per bug fix; `@MockitoBean`, not `@MockBean`. `CLAUDE.md:303-304,224-225`
