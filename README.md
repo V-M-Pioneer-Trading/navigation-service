@@ -92,7 +92,7 @@ flowchart TD
 |-----------|--------------------------------------------------|------------------------------------------|
 | Waypoint  | it exists                                        | `forceRefresh=true` or the refresh route |
 | Shipyard  | it exists                                        | `forceRefresh=true` or the refresh route |
-| Market    | it exists **and** is younger than the market TTL | the TTL expiring, or an explicit refresh |
+| Market    | it exists **and**, for a signed-in caller, is younger than the market TTL (a visitor is served the stored row at any age) | the TTL expiring, or an explicit refresh |
 | System listing | a *complete* walk of that system is recorded | `forceRefresh=true` or the refresh route |
 
 ### Why a system listing is special
@@ -180,7 +180,8 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 
 | Route | Declaration | No `Authorization` header | Bearer token presented |
 |-------|-------------|---------------------------|------------------------|
-| `GET /api/navigation/v1/…` (4 reads, plus `GET /systems`) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
+| `GET /api/navigation/v1/…` (the 4 live-capable reads) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
+| `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
 | `POST /api/navigation/v1/…/refresh` (4 refreshes) | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
@@ -327,7 +328,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
 | `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). |
-| `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies.                      |
+| `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |

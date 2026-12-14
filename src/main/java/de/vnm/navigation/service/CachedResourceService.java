@@ -35,7 +35,7 @@ public abstract class CachedResourceService {
     private final String label;
     private final SingleFlight<JsonNode> flight = new SingleFlight<>();
 
-    /** How long a cached row stays servable; {@code null} means it never expires on its own. */
+    /** How long a cached row stays servable to a signed-in caller (a visitor is served any stored row); {@code null} means it never expires on its own. */
     private final Duration ttl;
 
     protected CachedResourceService(LocationDataRepository repository, ObjectMapper objectMapper,
