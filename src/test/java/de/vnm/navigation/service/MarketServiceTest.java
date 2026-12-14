@@ -173,6 +173,29 @@ class MarketServiceTest {
         verifyNoInteractions(spaceTradersClient);
     }
 
+
+    /** Regression: a visitor was refused (401) a row past its TTL; now it gets the stored row, no game call. */
+    @Test
+    void get_staleCache_noToken_servesTheStoredRowWithoutCallingUpstream() {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(3600))));
+
+        JsonNode result = service.get(SYMBOL, null, false, null);
+
+        assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
+        verifyNoInteractions(spaceTradersClient);
+    }
+
+    /** Zero TTL means caching is off: no hit for a visitor either, and a miss is a 401. */
+    @Test
+    void get_zeroTtl_noToken_isNoHitAnd401() {
+        MarketService cachingOff = new MarketService(repository, spaceTradersClient, objectMapper, Duration.ZERO);
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(1))));
+
+        assertThatThrownBy(() -> cachingOff.get(SYMBOL, null, false, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+        verifyNoInteractions(spaceTradersClient);
+    }
     @Test
     void get_malformedSymbol_rejectedBeforeTouchingTheCache() {
         assertThatThrownBy(() -> service.get("NOSEPARATOR", OPERATOR, false, SESSION_HEADER))

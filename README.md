@@ -180,7 +180,7 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 
 | Route | Declaration | No `Authorization` header | Bearer token presented |
 |-------|-------------|---------------------------|------------------------|
-| `GET /api/navigation/v1/…` (4 reads) | `@AllowPublic` | visitor; cache only, a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
+| `GET /api/navigation/v1/…` (4 reads, plus `GET /systems`) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `POST /api/navigation/v1/…/refresh` (4 refreshes) | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
@@ -272,7 +272,7 @@ fetches answer `504`.
 | `SQLITE_DB_PATH`      | `./data/navigation.db`  | SQLite file. Parent directory is created if missing.    |
 | `SERVER_PORT`         | `8080`                  | HTTP port.                                              |
 | `ST_GATEWAY_URL`      | `http://localhost:3002` | st-gateway base URL; `/proxy` is appended.              |
-| `MARKET_CACHE_TTL`    | `60s`                   | Market cache lifetime. `0s` disables market caching.    |
+| `MARKET_CACHE_TTL`    | `60s`                   | Market cache lifetime for a signed-in caller (older: live fetch). A visitor is served the stored row at any age. `0s` disables market caching. |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed on `/api/**`.   |
 | `AUTH_INTROSPECTION_URL` | —                    | **Required.** The **full** introspection endpoint, `/auth/v1/introspect` included, POSTed to verbatim — never a base URL. Production: `http://localhost:3005/auth/v1/introspect`. |
 | `AUTH_INTROSPECTION_SECRET` | —                 | **Required.** Sent as `X-Introspection-Secret`. Printable ASCII, read raw: a `${…}` in it is part of the secret, never a Spring placeholder. Never the vault's `AUTH_SERVICE_SHARED_SECRET`. |
@@ -366,7 +366,7 @@ envelope and `application/json` (see [Authentication](#authentication)).
 | Status | When                                                                              |
 |--------|-----------------------------------------------------------------------------------|
 | `400`  | Malformed waypoint or system symbol.                                              |
-| `401`  | Invalid session anywhere; no session on a refresh (both the auth envelope); or an anonymous cache miss (problem details). |
+| `401`  | Invalid session anywhere; no session on a refresh (both the auth envelope); or an anonymous read with no stored row (problem details). |
 | `403`  | A verified session without `universe:refresh` on a refresh route (auth envelope). |
 | `503 the authentication service could not process this request` | A bearer token was presented and auth-service could not be asked (auth envelope). Distinct from st-gateway's relayed `503` below. |
 | `4xx`/`5xx` from st-gateway | Relayed unchanged, with the gateway's own message and its `Retry-After` / `X-RateLimit-*` headers. That includes `404` for a waypoint that does not exist, `429` when the shared rate budget is spent, and `503 SpaceTraders credential not configured` when auth-service holds no agent token. |
