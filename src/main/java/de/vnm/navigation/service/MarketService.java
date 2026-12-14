@@ -14,8 +14,9 @@ import java.time.Duration;
  *
  * <h3>Cache policy</h3>
  * Unlike waypoints and shipyards, market prices move with trading activity, so a cached
- * row is served only while it is younger than {@code navigation.market.cache-ttl}
- * (60 seconds by default). An older row is treated as a miss.
+ * row is served to a signed-in caller only while it is younger than {@code navigation.market.cache-ttl}
+ * (60 seconds by default); for that caller an older row is a miss. A visitor is served the stored row at any
+ * age, and a missing row is a 401 (meta#199).
  */
 @Service
 public class MarketService extends CachedResourceService {

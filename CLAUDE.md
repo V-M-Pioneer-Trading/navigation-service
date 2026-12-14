@@ -118,7 +118,7 @@ Each of these is stated so a violation is visible in a diff:
     "no credential" would let an expired session read the cache silently and hide a
     misconfigured center. Only a *missing* (or not-exactly-`Bearer <token>`) `Authorization`
     header is anonymous, and only on a route that declared `@AllowPublic`.
-11. **A zero TTL disables caching outright.** It is an explicit branch, never a consequence
+11. **A zero TTL disables caching outright.** (A positive TTL only bounds what a signed-in caller is served: a visitor gets the stored row at any age, since it can never cause a game call, meta#199.) It is an explicit branch, never a consequence
     of the timestamp comparison — a row stamped at or after "now" must not read as a hit on
     a service configured not to cache.
 12. **Every outbound call carries the caller's `Authorization` header unchanged, or none at
@@ -217,7 +217,7 @@ Eight levels, deliberately:
 | Real HTTP stub of auth-service | `IntrospectionClientTest` | The introspection wire: body cap, redirects, encoding. `StubCenter` is the JDK's `com.sun.net.httpserver`. |
 | `@WebMvcTest` + real interceptor | `RouteAuthorizationTest`, `AdapterRoutingTest` | This service's declarations on its real routes, and how Spring's routing (HEAD, OPTIONS, preflight, trailing slash, case, parameters) binds them. Against `TestCenter`, a shared `StubCenter` with a table of test tokens. No stub verifier, no signed tokens. |
 | Context runner | `DeclarationAuditTest` | The startup refusal: an undeclared handler, a public mutation, a missing env var. |
-| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest` | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
+| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest`, `VisitorAccessIntegrationTest` (a visitor reads stored rows at any age, every write in `openapi.json` is a 401, zero game calls) | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
 
 Notes that will save time:
 

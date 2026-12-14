@@ -18,8 +18,8 @@ import java.util.Optional;
  * table-backed repository, the upstream call, a label for logs and errors, and how long a
  * cached row stays good.
  *
- * <p>The sequence is: validate the symbol, serve a fresh cached row if one exists and the
- * caller did not ask for a refresh, otherwise require a signed-in caller, fetch, store, return.
+ * <p>The sequence is: validate the symbol, serve a fresh cached row (for a visitor, any stored row)
+ * if one exists and the caller did not ask for a refresh, otherwise require a signed-in caller, fetch, store, return.
  *
  * <p>{@code callerAuthorization} is threaded through explicitly, next to {@code session}
  * and {@code forceRefresh}, rather than being read from ambient request state. It is a
@@ -35,7 +35,7 @@ public abstract class CachedResourceService {
     private final String label;
     private final SingleFlight<JsonNode> flight = new SingleFlight<>();
 
-    /** How long a cached row stays servable; {@code null} means it never expires on its own. */
+    /** How long a cached row stays servable to a signed-in caller (a visitor is served any stored row); {@code null} means it never expires on its own. */
     private final Duration ttl;
 
     protected CachedResourceService(LocationDataRepository repository, ObjectMapper objectMapper,
@@ -69,7 +69,7 @@ public abstract class CachedResourceService {
 
         if (!forceRefresh) {
             Optional<LocationDataEntity> cached = repository.findBySymbol(waypointSymbol);
-            if (cached.isPresent() && isFresh(cached.get())) {
+            if (cached.isPresent() && (isFresh(cached.get()) || servedToVisitor(session))) {
                 log.debug("Cache hit for {}", context);
                 return json.read(cached.get().getRawJson(), context);
             }
@@ -96,6 +96,15 @@ public abstract class CachedResourceService {
     /** Force-fetch from SpaceTraders and update the cache. */
     public JsonNode refresh(String waypointSymbol, Session session, String callerAuthorization) {
         return get(waypointSymbol, session, true, callerAuthorization);
+    }
+
+    /**
+     * A visitor (no session) gets the stored row whatever its age: it can never cause a game
+     * call, and the operator's view is the same numbers (auth-design decision 3). With
+     * caching off ({@code ttl} zero) nothing is served from the store to anyone.
+     */
+    private boolean servedToVisitor(Session session) {
+        return session == null && (ttl == null || !ttl.isZero());
     }
 
     private boolean isFresh(LocationDataEntity entity) {
