@@ -50,7 +50,7 @@ public class SystemController {
     @GetMapping("/systems")
     public ResponseEntity<KnownSystemsResponse> listSystems() {
         List<KnownSystem> data = systemService.listKnown().stream()
-                .map(s -> new KnownSystem(s.symbol(), s.x(), s.y(), s.type(), s.charted(), s.connections()))
+                .map(s -> new KnownSystem(s.symbol(), s.x(), s.y(), s.type(), s.charted(), s.connections(), s.gate()))
                 .toList();
         return ResponseEntity.ok(new KnownSystemsResponse(data, data.size()));
     }

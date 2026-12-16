@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS system_connections (
     PRIMARY KEY (system_symbol, connected_symbol)
 );
 
+-- The jump gate waypoint of a system (one gate per system), filled from gate answers already read:
+-- the gate just read, and every waypoint its connections listed. A jump takes this symbol.
+CREATE TABLE IF NOT EXISTS gate_waypoints (
+    system_symbol   TEXT NOT NULL PRIMARY KEY,
+    waypoint_symbol TEXT NOT NULL
+);
+
 -- The game reset this store was last emptied for (meta#309): at most one row, id 1. `reset_date`
 -- is the instant auth-service's status reported; `generation` counts the drops, so a walk that
 -- began before a drop can tell its write is of the old universe and skip it. No row = no reset

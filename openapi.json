@@ -597,6 +597,12 @@
               "description": "System symbols this system's own jump gate listed, sorted, never the system itself. Empty can mean the system has no jump gate, or that its gate was not read (yet): the gate is uncharted or under construction, unreadable, or its read failed on the system's first walk. The list cannot tell these apart. A gate is read only on a system's first walk and on an explicit refresh, never by a read, a poll or a timer. A non-empty list is only what this system's own gate said, never mirrored from the other end."
             }
           },
+          "gate": {
+            "type": "string",
+            "description": "Symbol of this system's jump gate waypoint, the value a jump to this system takes. Null means the gate's symbol is not stored: the system's gate was not read, or the system was seen only through another gate that was not read.",
+            "nullable": true,
+            "example": "X1-FQ86-I1"
+          },
           "symbol": {
             "type": "string",
             "example": "X1-FQ86"

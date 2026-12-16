@@ -20,7 +20,7 @@ public class UniverseStateRepository {
 
     /** Every table of universe data, each with the column that says when its rows were read. */
     private static final List<String> TABLES = List.of(
-            "waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections");
+            "waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints");
     private static final List<String> TIMESTAMPED = List.of(
             "waypoints", "markets", "shipyards", "system_fetches", "systems");
 

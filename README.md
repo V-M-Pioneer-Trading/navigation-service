@@ -31,7 +31,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections")]
+    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -142,6 +142,9 @@ One such walk makes, besides the walk pages:
   stored as connections and listed by symbol only; an explicit refresh reads the next ones.
   A refresh replaces the stored connections only when its gate was actually read: a gate that
   is uncharted, under construction, gone, or answers 400 or 404 leaves them as they were.
+  The same answer also stores the gate waypoint symbol of the system and of every system it
+  lists (`gate_waypoints`, no extra request): `KnownSystem.gate` is what a jump to that
+  system takes, or null when it is not stored.
 
 So: a typical system is pages + 1 requests; a gate with 8 unseen ends is pages + 1 + 1 + 8;
 the worst case is pages + 1 + 1 + 10. A gate answering 400 or 404 is not retried. Any other
@@ -328,7 +331,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/refresh`        | Re-fetch that waypoint.                        |
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
-| `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). |
+| `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). `gate` = the system's jump gate waypoint symbol (the value a jump takes), null = not stored. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
@@ -421,7 +424,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **A game reset empties the store, with a lag (meta#309).** The service reads auth-service's public
   `/auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`, which must end in `/introspect`) at startup and
   every 60 s, with a 2 s timeout, and compares its `resetDate` with the one in `universe_state`. A newer date
-  drops waypoints, markets, shipyards, systems, system walks and gate connections in one transaction, and
+  drops waypoints, markets, shipyards, systems, system walks, gate connections and gate waypoints in one transaction, and
   logs one `Universe reset seen` line; the next walk refills them from the game, so the refill costs the usual
   first-walk calls again (nothing else is spent: the check never calls the game). Limits: detection lags
   auth-service's own (up to 1 h near a predicted reset, up to 24 h otherwise); the date moves only after

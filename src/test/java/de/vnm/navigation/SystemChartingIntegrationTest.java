@@ -68,7 +68,7 @@ class SystemChartingIntegrationTest {
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections")) {
+        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections", "gate_waypoints")) {
             jdbc.execute("DELETE FROM " + table);
         }
     }
@@ -86,7 +86,7 @@ class SystemChartingIntegrationTest {
         verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
         verifyNoMoreInteractions(client);
         assertThat(entry(list(), "X1-AA11").toString()).isEqualTo(
-                "{\"symbol\":\"X1-AA11\",\"x\":4,\"y\":-9,\"type\":\"RED_STAR\",\"charted\":true,\"connections\":[]}");
+                "{\"symbol\":\"X1-AA11\",\"x\":4,\"y\":-9,\"type\":\"RED_STAR\",\"charted\":true,\"connections\":[],\"gate\":\"X1-AA11-I1\"}");
 
         // b: a second read, a second ship, a visitor, and k list reads cost the game nothing.
         reset(client);
@@ -127,7 +127,7 @@ class SystemChartingIntegrationTest {
         JsonNode hq = entry(list(), "X1-HQ11");
         assertThat(hq.path("connections")).hasSize(8);
         assertThat(entry(list(), "X1-F500").toString()).isEqualTo(
-                "{\"symbol\":\"X1-F500\",\"x\":50,\"y\":-5,\"type\":\"NEBULA\",\"charted\":false,\"connections\":[]}");
+                "{\"symbol\":\"X1-F500\",\"x\":50,\"y\":-5,\"type\":\"NEBULA\",\"charted\":false,\"connections\":[],\"gate\":\"X1-F500-G1\"}");
         assertThat(entry(list(), "X1-F100").path("x").asInt()).isEqualTo(1);   // not re-read, still there
     }
 
@@ -193,7 +193,7 @@ class SystemChartingIntegrationTest {
             }
 
             assertThat(entry(list(), "X1-AA11").toString()).as(failure).isEqualTo(
-                    "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[]}");
+                    "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[],\"gate\":\"X1-AA11-I1\"}");
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM systems", Integer.class)).as(failure).isZero();
             verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
             verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
@@ -253,9 +253,9 @@ class SystemChartingIntegrationTest {
         JsonNode body = list();
         assertThat(entry(body, "X1-AA11").toString()).isEqualTo(
                 "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,"
-                        + "\"connections\":[\"X1-F100\",\"X1-F200\",\"X1-F300\"]}");
+                        + "\"connections\":[\"X1-F100\",\"X1-F200\",\"X1-F300\"],\"gate\":\"X1-AA11-I1\"}");
         assertThat(entry(body, "X1-F200").toString()).isEqualTo(
-                "{\"symbol\":\"X1-F200\",\"x\":2,\"y\":-2,\"type\":\"NEBULA\",\"charted\":false,\"connections\":[]}");
+                "{\"symbol\":\"X1-F200\",\"x\":2,\"y\":-2,\"type\":\"NEBULA\",\"charted\":false,\"connections\":[],\"gate\":\"X1-F200-G1\"}");
     }
 
     /** n7: the walk itself stays all or nothing, the record read before it is not kept. */
@@ -565,7 +565,7 @@ class SystemChartingIntegrationTest {
         verify(client, times(1)).fetchSystem("X1-OLD1", AUTH);
         JsonNode old = entry(list(), "X1-OLD1");
         assertThat(old.toString()).isEqualTo(
-                "{\"symbol\":\"X1-OLD1\",\"x\":7,\"y\":8,\"type\":\"GREEN_STAR\",\"charted\":true,\"connections\":[]}");
+                "{\"symbol\":\"X1-OLD1\",\"x\":7,\"y\":8,\"type\":\"GREEN_STAR\",\"charted\":true,\"connections\":[],\"gate\":\"X1-OLD1-G1\"}");
     }
 
     // ── helpers ────────────────────────────────────────────────────────────────────────────
@@ -576,6 +576,54 @@ class SystemChartingIntegrationTest {
                     .as(table).isZero();
         }
         assertThat(list().path("total").asInt()).isZero();
+    }
+
+    // ── meta#342: the gate waypoint symbol of every system the gate listed ─────────────────
+
+    @Test
+    void aFirstWalkStoresTheGateWaypointOfTheWalkedSystemAndOfEveryFarEnd_withNoExtraGameCall() throws Exception {
+        walk("X1-AA11", gate("X1-AA11-I1", false));
+        record("X1-AA11", "RED_STAR", 1, 1);
+        record("X1-BB11", "NEBULA", 2, 2);
+        record("X1-CC11", "NEBULA", 3, 3);
+        gateAnswers("X1-AA11", "X1-AA11-I1", "X1-BB11-I7", "X1-CC11-I3");
+
+        getWaypoints("X1-AA11").andExpect(status200());
+
+        JsonNode body = list();
+        assertThat(entry(body, "X1-AA11").path("gate").asText()).isEqualTo("X1-AA11-I1");
+        assertThat(entry(body, "X1-BB11").path("gate").asText()).isEqualTo("X1-BB11-I7");
+        assertThat(entry(body, "X1-CC11").path("gate").asText()).isEqualTo("X1-CC11-I3");
+        verify(client, times(1)).fetchJumpGate(any(), any(), any());
+        verify(client, times(1)).fetchWaypointsBySystem(any(), any());
+        verify(client, times(3)).fetchSystem(any(), any());   // own + two far ends: as before
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void aChartedFarEndShowsItsStoredJumpGateWithoutAGateRow() throws Exception {
+        systemRepository.upsertSystem("X1-DD11", "BLUE_STAR", 5, 5);
+        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-DD11', '2026-01-01T00:00:00Z')");
+        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
+                + "VALUES ('X1-DD11-G9', 'X1-DD11', 'JUMP_GATE', 0, 0, '{}', '2026-01-01T00:00:00Z')");
+
+        assertThat(entry(list(), "X1-DD11").path("gate").asText()).isEqualTo("X1-DD11-G9");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM gate_waypoints", Integer.class)).isZero();
+    }
+
+    @Test
+    void aGateThatWasNotReadWritesNoGateRow_andASystemWithoutAGateShowsNull() throws Exception {
+        walk("X1-AA11", wp("X1-AA11-A1", "PLANET"));
+        record("X1-AA11", "RED_STAR", 1, 1);
+        getWaypoints("X1-AA11").andExpect(status200());
+        assertThat(entry(list(), "X1-AA11").path("gate").isNull()).isTrue();
+
+        emptyTheStore();
+        walk("X1-BB11", gate("X1-BB11-I1", false));
+        record("X1-BB11", "RED_STAR", 1, 1);
+        when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(HttpStatus.NOT_FOUND, "gone"));
+        getWaypoints("X1-BB11").andExpect(status200());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM gate_waypoints", Integer.class)).isZero();
     }
 
     private org.springframework.test.web.servlet.ResultActions getWaypoints(String system) {
