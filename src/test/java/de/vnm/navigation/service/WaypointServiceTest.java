@@ -30,6 +30,7 @@ class WaypointServiceTest {
     @Mock WaypointRepository repository;
     @Mock SystemCacheRepository systemCache;
     @Mock SystemRepository systems;
+    @Mock de.vnm.navigation.repository.UniverseStateRepository universe;
     @Mock SpaceTradersClient spaceTradersClient;
 
     WaypointService service;
@@ -43,7 +44,7 @@ class WaypointServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new WaypointService(repository, systemCache, spaceTradersClient, systems, objectMapper,
+        service = new WaypointService(repository, systemCache, spaceTradersClient, systems, universe, objectMapper,
                 mock(org.springframework.transaction.PlatformTransactionManager.class));
         lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
                 "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));

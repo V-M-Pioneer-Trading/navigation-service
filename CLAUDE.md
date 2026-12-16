@@ -36,6 +36,7 @@ build-script change working on both.
 | `introspection/IntrospectionClient`, `CenterAnswerParser`, `IntrospectionSettings` | The one POST to auth-service (1 s, no retry, no cache, no redirects, 64 KiB cap); the strict reading of its answer; the two env vars | `java.net.http`, Jackson |
 | `introspection/web/*` | The Spring MVC adapter: the four declaration annotations, `Declarations` (the one place a handler's declaration is read, framework-owned handlers included), `IntrospectionInterceptor` (enforcement and the family envelope), `DeclarationAudit` (refuses to start with an undeclared handler) | `introspection`, `auth` |
 | `client/SpaceTradersClient` | Every outbound HTTP call, pagination, forwarding the caller's `Authorization` header, and the relay of st-gateway's status, message and pacing headers | `exception` |
+| `client/AuthStatusClient` | The one tokenless GET of auth-service `/auth/v1/status` for `resetDate` (2 s, no retry, no redirect, 64 KiB cap) | — |
 | `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `TransactionTemplate`, no `@Transactional`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction) | `client`, `repository`, `model` |
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
@@ -47,6 +48,9 @@ build-script change working on both.
 | `repository/WaypointRepository` | The `waypoints` table | `model` |
 | `repository/LocationDataRepository` (+ `Market`/`Shipyard` subclasses) | The `markets` and `shipyards` tables | `model` |
 | `repository/SystemCacheRepository` | The `system_fetches` marker table | — |
+| `repository/UniverseStateRepository` | The `universe_state` row (reset date, drop generation) and the one statement set that empties all six universe tables; never opens a transaction | — |
+| `service/UniverseResetWatcher` | The 60 s poll of auth-service status, via `client/AuthStatusClient`, and the one drop transaction (drop + state write). `WaypointService` reads the generation before a walk's reads and skips its write transaction if it moved | `client`, `repository` |
+| `config/UniverseResetConfig` | Derives the status URL from `AUTH_INTROSPECTION_URL` (must end `/introspect`, else refuses to start); enables the timer unless `navigation.reset-watch.enabled=false` (tests only) | `client`, `introspection` |
 | `repository/SystemRepository` | The `systems` and `system_connections` tables and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
@@ -77,7 +81,7 @@ build-script change working on both.
   forwarding nothing, which silently drops every call into the background lane.
 - Only `client` performs HTTP — plus `introspection.IntrospectionClient`, the one call to
   auth-service, which is how this service learns who is calling rather than an upstream it
-  relays. Only `repository` writes SQL.
+  relays. `client/AuthStatusClient` is the other auth-service call: a tokenless GET of its status for the reset date (meta#309). Only `repository` writes SQL.
 
 ## Invariants
 
@@ -140,6 +144,7 @@ Each of these is stated so a violation is visible in a diff:
     the introspection secret in a log line, a URL or a response body is a bug.
 15. **The systems list read never calls upstream.** `SystemService` has no `SpaceTradersClient`, no `Session` and no `LiveFetch`; the list-read tests (`SystemListIntegrationTest.read`) assert `verifyNoInteractions(spaceTradersClient)` on every read.
 16. **The call budget of a first walk is the contract (meta#201).** `SystemCharting` runs only on a walk of a system with no `system_fetches` row or an explicit refresh, and its reads all finish before its first write. Only the walk is all or nothing on a first walk: a failing own-record read stores no record and the walk still commits (charted, null position); a failing gate read (anything but 400/404) stores no connections and reads no far end (charted, `connections: []`); if the gate was read, its far ends are read (best effort, capped) whether or not the own record could be read, except that a far end or an own record another live walk has claimed is skipped and that walk's commit stores it (if that walk fails the record stays unread until the next event: the accepted miss); a walk claims a far end only when it is about to read it, never one beyond the cap; nothing is ever retried; an explicit refresh is all or nothing in every read; a far end never fails a walk; a gate answering 400 or 404 is not retried; far-end reads are capped by the constant `MAX_FAR_END_READS`. A refresh replaces a system's stored connections only when its gate was actually read: a gate that is uncharted, under construction, absent or answers 400/404 leaves the stored rows exactly as they are. No timer, no TTL, no knob.
+17. **A seen game reset empties the store once, and the check never calls the game (meta#309).** The status poll (`UniverseResetWatcher`) is the only trigger; the drop and the `universe_state` write are one transaction, dates compare as instants and only move forward; a walk whose generation moved skips its write.
 
 ## Critical sequences
 
@@ -258,7 +263,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 465 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 490 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions

@@ -55,3 +55,13 @@ CREATE TABLE IF NOT EXISTS system_connections (
     connected_symbol TEXT NOT NULL,
     PRIMARY KEY (system_symbol, connected_symbol)
 );
+
+-- The game reset this store was last emptied for (meta#309): at most one row, id 1. `reset_date`
+-- is the instant auth-service's status reported; `generation` counts the drops, so a walk that
+-- began before a drop can tell its write is of the old universe and skip it. No row = no reset
+-- seen yet.
+CREATE TABLE IF NOT EXISTS universe_state (
+    id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    reset_date TEXT NOT NULL,
+    generation INTEGER NOT NULL
+);
