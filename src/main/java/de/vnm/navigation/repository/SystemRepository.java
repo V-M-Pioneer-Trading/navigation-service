@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * The {@code systems} and {@code system_connections} tables: which systems this service
+ * The {@code systems} and {@code system_connections} tables (and the gate waypoint of each system, {@code gate_waypoints}): which systems this service
  * knows, where they are, and which gate connections each system's own gate listed.
  *
  * <p>A system is <em>listed</em> when its symbol is in {@code system_fetches}, in
@@ -68,6 +68,15 @@ public class SystemRepository {
         }
     }
 
+    /** Stores the jump gate waypoint of each system (one per system). The caller owns the transaction. */
+    public void upsertGateWaypoints(Map<String, String> gateBySystem) {
+        gateBySystem.forEach((system, gate) -> jdbc.update("""
+                INSERT INTO gate_waypoints (system_symbol, waypoint_symbol) VALUES (:system, :gate)
+                ON CONFLICT(system_symbol) DO UPDATE SET waypoint_symbol = excluded.waypoint_symbol
+                """,
+                new MapSqlParameterSource().addValue("system", system).addValue("gate", gate)));
+    }
+
     /** Every known system, sorted by symbol; connections sorted, never the system itself. */
     public List<SystemSummary> findAllKnown() {
         Map<String, List<String>> connections = new LinkedHashMap<>();
@@ -81,7 +90,10 @@ public class SystemRepository {
                 });
         return jdbc.getJdbcOperations().query("""
                 SELECT k.symbol, s.x, s.y, s.type,
-                       EXISTS (SELECT 1 FROM system_fetches f WHERE f.system_symbol = k.symbol) AS charted
+                       EXISTS (SELECT 1 FROM system_fetches f WHERE f.system_symbol = k.symbol) AS charted,
+                       COALESCE((SELECT g.waypoint_symbol FROM gate_waypoints g WHERE g.system_symbol = k.symbol),
+                                (SELECT MIN(w.symbol) FROM waypoints w
+                                 WHERE w.system_symbol = k.symbol AND w.type = 'JUMP_GATE')) AS gate
                 FROM (SELECT system_symbol AS symbol FROM system_fetches
                       UNION SELECT symbol FROM systems
                       UNION SELECT connected_symbol FROM system_connections) k
@@ -95,7 +107,7 @@ public class SystemRepository {
                     int y = rs.getInt("y");
                     Integer py = rs.wasNull() ? null : y;
                     return new SystemSummary(symbol, px, py, rs.getString("type"),
-                            rs.getInt("charted") == 1, connections.getOrDefault(symbol, List.of()));
+                            rs.getInt("charted") == 1, connections.getOrDefault(symbol, List.of()), rs.getString("gate"));
                 });
     }
 }

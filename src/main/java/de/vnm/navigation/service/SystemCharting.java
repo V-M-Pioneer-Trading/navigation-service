@@ -102,6 +102,7 @@ class SystemCharting {
         private final Map<String, SystemRecord> farEndRecords = new LinkedHashMap<>();
         private final List<String> connections = new ArrayList<>();
         private boolean gateRead;
+        private final Map<String, String> gateWaypoints = new LinkedHashMap<>();
         private final Set<String> mine = new HashSet<>();
 
         private Bundle(String systemSymbol, String callerAuthorization, boolean explicitRefresh) {
@@ -164,6 +165,7 @@ class SystemCharting {
                 return;   // answered 400 or 404: the same, and never retried
             }
             gateRead = true;
+            gateWaypoints.put(systemSymbol, gate);
             TreeSet<String> farEnds = new TreeSet<>();
             for (JsonNode element : listed) {
                 try {
@@ -173,6 +175,7 @@ class SystemCharting {
                     String far = Symbols.systemOf(element.asText());
                     if (!far.equals(systemSymbol)) {
                         farEnds.add(far);
+                        gateWaypoints.put(far, element.asText());   // the far end's gate, from the answer already read
                     }
                 } catch (IllegalArgumentException e) {
                     log.warn("Skipping a gate connection of {} that is not a waypoint symbol: {}",
@@ -213,6 +216,7 @@ class SystemCharting {
                 // Only a gate that was read speaks for the connections; a refresh that could not
                 // read it leaves what an earlier read stored exactly as it is.
                 systems.replaceConnections(systemSymbol, connections);
+                systems.upsertGateWaypoints(gateWaypoints);
             }
         }
 

@@ -87,12 +87,12 @@ class SystemListIntegrationTest {
         assertThat(body.path("total").asInt()).isEqualTo(3);
         assertThat(body.path("data")).hasSize(3);
         assertThat(body.path("data").get(0).toString()).isEqualTo(
-                "{\"symbol\":\"X1-AA11\",\"x\":0,\"y\":5,\"type\":\"RED_STAR\",\"charted\":true,\"connections\":[]}");
+                "{\"symbol\":\"X1-AA11\",\"x\":0,\"y\":5,\"type\":\"RED_STAR\",\"charted\":true,\"connections\":[],\"gate\":null}");
         assertThat(body.path("data").get(1).toString()).isEqualTo(
                 "{\"symbol\":\"X1-BB11\",\"x\":10,\"y\":-20,\"type\":\"NEBULA\",\"charted\":true,"
-                        + "\"connections\":[\"X1-AA11\",\"X1-CC11\"]}");
+                        + "\"connections\":[\"X1-AA11\",\"X1-CC11\"],\"gate\":null}");
         assertThat(body.path("data").get(2).toString()).isEqualTo(
-                "{\"symbol\":\"X1-CC11\",\"x\":7,\"y\":8,\"type\":\"BLUE_STAR\",\"charted\":false,\"connections\":[]}");
+                "{\"symbol\":\"X1-CC11\",\"x\":7,\"y\":8,\"type\":\"BLUE_STAR\",\"charted\":false,\"connections\":[],\"gate\":null}");
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -105,7 +105,7 @@ class SystemListIntegrationTest {
 
         assertThat(body.path("data")).hasSize(1);
         assertThat(body.path("data").get(0).toString()).isEqualTo(
-                "{\"symbol\":\"X1-OLD1\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[]}");
+                "{\"symbol\":\"X1-OLD1\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[],\"gate\":null}");
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -116,7 +116,7 @@ class SystemListIntegrationTest {
         JsonNode body = mapper.readTree(read(false));
 
         assertThat(body.path("data").get(1).toString()).isEqualTo(
-                "{\"symbol\":\"X1-ZZ99\",\"x\":null,\"y\":null,\"type\":null,\"charted\":false,\"connections\":[]}");
+                "{\"symbol\":\"X1-ZZ99\",\"x\":null,\"y\":null,\"type\":null,\"charted\":false,\"connections\":[],\"gate\":null}");
         verifyNoInteractions(spaceTradersClient);
     }
 

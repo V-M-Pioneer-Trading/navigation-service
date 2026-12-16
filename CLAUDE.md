@@ -51,7 +51,7 @@ build-script change working on both.
 | `repository/UniverseStateRepository` | The `universe_state` row (reset date, drop generation) and the one statement set that empties all six universe tables; never opens a transaction | — |
 | `service/UniverseResetWatcher` | The 60 s poll of auth-service status, via `client/AuthStatusClient`, and the one drop transaction (drop + state write). `WaypointService` reads the generation before a walk's reads and skips its write transaction if it moved | `client`, `repository` |
 | `config/UniverseResetConfig` | Derives the status URL from `AUTH_INTROSPECTION_URL` (must end `/introspect`, else refuses to start); enables the timer unless `navigation.reset-watch.enabled=false` (tests only) | `client`, `introspection` |
-| `repository/SystemRepository` | The `systems` and `system_connections` tables and the known-systems query | `model` |
+| `repository/SystemRepository` | The `systems`, `system_connections` and `gate_waypoints` tables and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
 | `config/IntrospectionConfig` | Wires the client from `AUTH_INTROSPECTION_URL` / `_SECRET` (refuses to start without either), installs the interceptor on every path, registers the audit. A `WebMvcConfigurer`, so every `@WebMvcTest` slice gets it | `introspection` |
