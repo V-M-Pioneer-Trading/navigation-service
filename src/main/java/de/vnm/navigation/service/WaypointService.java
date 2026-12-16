@@ -8,6 +8,7 @@ import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.model.WaypointEntity;
 import de.vnm.navigation.repository.SystemCacheRepository;
 import de.vnm.navigation.repository.SystemRepository;
+import de.vnm.navigation.repository.UniverseStateRepository;
 import de.vnm.navigation.repository.WaypointRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +49,7 @@ public class WaypointService {
 
     private final WaypointRepository repository;
     private final SystemCacheRepository systemCache;
+    private final UniverseStateRepository universe;
     private final SpaceTradersClient spaceTradersClient;
     private final SystemCharting charting;
     private final CachedJson json;
@@ -66,11 +68,13 @@ public class WaypointService {
                            SystemCacheRepository systemCache,
                            SpaceTradersClient spaceTradersClient,
                            SystemRepository systems,
+                           UniverseStateRepository universe,
                            ObjectMapper objectMapper,
                            PlatformTransactionManager transactionManager) {
         this.transaction = new TransactionTemplate(transactionManager);
         this.repository = repository;
         this.systemCache = systemCache;
+        this.universe = universe;
         this.spaceTradersClient = spaceTradersClient;
         this.charting = new SystemCharting(spaceTradersClient, systems);
         this.json = new CachedJson(objectMapper);
@@ -173,6 +177,7 @@ public class WaypointService {
                                 String callerAuthorization) {
         // The one place the known-systems step (meta#201) runs: only on a first walk or an
         // explicit refresh. A forceRefresh GET of a system with a marker stays a plain walk.
+        long generation = universe.generation();   // before any game read of this walk
         boolean hasMarker = !explicitRefresh && systemCache.isComplete(systemSymbol);
         SystemCharting.Bundle chart = hasMarker
                 ? null : charting.bundle(systemSymbol, explicitRefresh, callerAuthorization);
@@ -191,6 +196,12 @@ public class WaypointService {
                 chart.readAround(fetched);
             }
             transaction.executeWithoutResult(status -> {
+                if (universe.generation() != generation) {
+                    // A reset was seen while this walk read the game (meta#309): these rows are of
+                    // the old universe, so nothing is stored and the next walk reads again.
+                    log.info("Not storing {}: the universe was reset during its walk", context);
+                    return;
+                }
                 repository.deleteBySystemSymbol(systemSymbol);
                 rows.forEach(repository::upsert);
                 systemCache.markComplete(systemSymbol);

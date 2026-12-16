@@ -417,6 +417,16 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **No TTL on waypoints or shipyards.** If SpaceTraders ever mutates one — construction
   completing, a new shipyard appearing — the cached copy is wrong until someone refreshes
   it. Callers that care must pass `forceRefresh=true`.
+- **A game reset empties the store, with a lag (meta#309).** The service reads auth-service's public
+  `/auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`, which must end in `/introspect`) at startup and
+  every 60 s, with a 2 s timeout, and compares its `resetDate` with the one in `universe_state`. A newer date
+  drops waypoints, markets, shipyards, systems, system walks and gate connections in one transaction, and
+  logs one `Universe reset seen` line; the next walk refills them from the game, so the refill costs the usual
+  first-walk calls again (nothing else is spent: the check never calls the game). Limits: detection lags
+  auth-service's own (up to 1 h near a predicted reset, up to 24 h otherwise); the date moves only after
+  auth-service re-registered; `resetDate` is a date, so two resets on one day look like one; an older date is
+  ignored. A walk already reading the game when the drop lands stores nothing. A failing status call is one
+  WARN per failure streak and keeps the store. Other stores of old-universe data are out of scope.
 - **A system listing is all-or-nothing.** There is no partial fill: the first listing
   request for a system walks every page before answering, which on a large system is
   several upstream calls in one request.
