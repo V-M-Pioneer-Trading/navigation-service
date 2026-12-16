@@ -275,7 +275,8 @@ fetches answer `504`.
 | `ST_GATEWAY_URL`      | `http://localhost:3002` | st-gateway base URL; `/proxy` is appended.              |
 | `MARKET_CACHE_TTL`    | `60s`                   | Market cache lifetime for a signed-in caller (older: live fetch). A visitor is served the stored row at any age. `0s` disables market caching. |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed on `/api/**`.   |
-| `AUTH_INTROSPECTION_URL` | —                    | **Required.** The **full** introspection endpoint, `/auth/v1/introspect` included, POSTed to verbatim — never a base URL. Production: `http://localhost:3005/auth/v1/introspect`. |
+| `navigation.reset-watch.enabled` | `true` | Tests only (a property, not an environment variable): `false` switches the 60 s universe reset poll off. Never set it in a deployment. |
+| `AUTH_INTROSPECTION_URL` | —                    | **Required.** The **full** introspection endpoint, `/auth/v1/introspect` included, POSTed to verbatim — never a base URL. It must end in `/introspect`: the universe reset check reads the sibling `/status`, and any other URL refuses to start. Production: `http://localhost:3005/auth/v1/introspect`. |
 | `AUTH_INTROSPECTION_SECRET` | —                 | **Required.** Sent as `X-Introspection-Secret`. Printable ASCII, read raw: a `${…}` in it is part of the secret, never a Spring placeholder. Never the vault's `AUTH_SERVICE_SHARED_SECRET`. |
 
 Without either introspection variable the service refuses to start, naming the one that

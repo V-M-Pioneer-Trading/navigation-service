@@ -33,6 +33,8 @@ public class UniverseResetWatcher {
     private final UniverseStateRepository state;
     private final TransactionTemplate transaction;
     private boolean failing;
+    /** The older date last warned about, so a 60 s poll of one stale answer logs once. */
+    private Instant warnedOlder;
 
     public UniverseResetWatcher(AuthStatusClient status, UniverseStateRepository state,
                                 PlatformTransactionManager transactionManager) {
@@ -69,6 +71,10 @@ public class UniverseResetWatcher {
                     // First run with this feature: rows stored before it may be of an older universe.
                     : state.hasRowOlderThan(observed);
             if (stored.isPresent() && !drop) {
+                if (observed.isBefore(stored.get()) && !observed.equals(warnedOlder)) {
+                    warnedOlder = observed;
+                    log.warn("auth-service reports reset date {}, older than the stored {}: keeping the stored universe data", observed, stored.get());
+                }
                 return false;
             }
             long generation = state.generation();

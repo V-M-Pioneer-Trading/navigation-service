@@ -10,7 +10,11 @@ import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import de.vnm.navigation.service.UniverseResetWatcher;
 import de.vnm.navigation.service.WaypointService;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.AfterAll;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -96,7 +100,7 @@ class UniverseResetIntegrationTest {
         when(spaceTradersClient.fetchWaypointsBySystem(SYSTEM, HEADER)).thenReturn(List.of(waypoint()));
     }
 
-    /** Criterion 1: stored systems, waypoints, markets, shipyards and gate links are gone, the known list is empty. */
+    /** Before meta#309 nothing invalidated the store after a reset: stored systems, waypoints, markets, shipyards and gate links are gone, the known list is empty. */
     @Test
     void aSeenResetEmptiesEveryStoredTableAndTheKnownSystemsList() {
         watcher.poll();                       // records the old reset
@@ -112,7 +116,7 @@ class UniverseResetIntegrationTest {
         }
     }
 
-    /** Criterion 2: after the drop the next first walk is the normal path and reads the game again. */
+    /** Before: the old universe stayed; now, after the drop the next first walk is the normal path and reads the game again. */
     @Test
     void afterAResetTheFirstWalkOfASystemReadsItFromTheGameAgain() {
         watcher.poll();
@@ -128,7 +132,7 @@ class UniverseResetIntegrationTest {
         assertThat(systems.findAllKnown()).extracting("symbol").contains(SYSTEM);
     }
 
-    /** Criterion 3: no reset, nothing dropped, and the check never calls the game. */
+    /** Guard against over-dropping: no reset, nothing dropped, and the check never calls the game. */
     @Test
     void withoutAResetNothingIsDroppedAndTheGameIsNeverCalled() {
         watcher.poll();
@@ -144,7 +148,7 @@ class UniverseResetIntegrationTest {
         verifyNoInteractions(spaceTradersClient);
     }
 
-    /** Criterion 4: one drop per reset, also across a restart; a reset seen while down is not missed. */
+    /** Before: nothing remembered a reset across a restart; now one drop per reset, also across a restart; a reset seen while down is not missed. */
     @Test
     void aRestartNeitherRepeatsADropNorMissesAResetThatHappenedWhileDown() {
         watcher.poll();
@@ -171,11 +175,23 @@ class UniverseResetIntegrationTest {
         watcher.poll();
         walkAndStoreOtherRows();
 
-        statusBody = status(OLD_RESET);
-        watcher.poll();
+        Logger log = (Logger) LoggerFactory.getLogger(UniverseResetWatcher.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        log.addAppender(logged);
+        try {
+            statusBody = status(OLD_RESET);
+            watcher.poll();
+            watcher.poll();                                   // the same stale answer again: no second line
+        } finally {
+            log.detachAppender(logged);
+        }
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM waypoints", Integer.class)).isEqualTo(1);
         assertThat(state.generation()).isZero();
+        // Before: the older date kept the store without a word, hiding a clock or auth-service fault.
+        assertThat(logged.list).filteredOn(e -> e.getLevel().toString().equals("WARN")).hasSize(1);
+        assertThat(logged.list.get(0).getFormattedMessage()).contains(OLD_RESET).contains(NEW_RESET);
     }
 
     /** First deploy: rows stored before this feature, read before the reset, are dropped; newer ones are kept. */

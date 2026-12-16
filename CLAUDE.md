@@ -36,6 +36,7 @@ build-script change working on both.
 | `introspection/IntrospectionClient`, `CenterAnswerParser`, `IntrospectionSettings` | The one POST to auth-service (1 s, no retry, no cache, no redirects, 64 KiB cap); the strict reading of its answer; the two env vars | `java.net.http`, Jackson |
 | `introspection/web/*` | The Spring MVC adapter: the four declaration annotations, `Declarations` (the one place a handler's declaration is read, framework-owned handlers included), `IntrospectionInterceptor` (enforcement and the family envelope), `DeclarationAudit` (refuses to start with an undeclared handler) | `introspection`, `auth` |
 | `client/SpaceTradersClient` | Every outbound HTTP call, pagination, forwarding the caller's `Authorization` header, and the relay of st-gateway's status, message and pacing headers | `exception` |
+| `client/AuthStatusClient` | The one tokenless GET of auth-service `/auth/v1/status` for `resetDate` (2 s, no retry, no redirect, 64 KiB cap) | — |
 | `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `TransactionTemplate`, no `@Transactional`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction) | `client`, `repository`, `model` |
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
 | `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
@@ -49,7 +50,7 @@ build-script change working on both.
 | `repository/SystemCacheRepository` | The `system_fetches` marker table | — |
 | `repository/UniverseStateRepository` | The `universe_state` row (reset date, drop generation) and the one statement set that empties all six universe tables; never opens a transaction | — |
 | `service/UniverseResetWatcher` | The 60 s poll of auth-service status, via `client/AuthStatusClient`, and the one drop transaction (drop + state write). `WaypointService` reads the generation before a walk's reads and skips its write transaction if it moved | `client`, `repository` |
-| `config/UniverseResetConfig` | Derives the status URL from `AUTH_INTROSPECTION_URL` (must end `/introspect`, else refuses to start); enables the timer unless `navigation.reset-watch.enabled=false` (tests only) | `client` |
+| `config/UniverseResetConfig` | Derives the status URL from `AUTH_INTROSPECTION_URL` (must end `/introspect`, else refuses to start); enables the timer unless `navigation.reset-watch.enabled=false` (tests only) | `client`, `introspection` |
 | `repository/SystemRepository` | The `systems` and `system_connections` tables and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
@@ -80,7 +81,7 @@ build-script change working on both.
   forwarding nothing, which silently drops every call into the background lane.
 - Only `client` performs HTTP — plus `introspection.IntrospectionClient`, the one call to
   auth-service, which is how this service learns who is calling rather than an upstream it
-  relays. Only `repository` writes SQL.
+  relays. `client/AuthStatusClient` is the other auth-service call: a tokenless GET of its status for the reset date (meta#309). Only `repository` writes SQL.
 
 ## Invariants
 
@@ -262,7 +263,7 @@ Notes that will save time:
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
 
-No flaky test is currently known. The suite was at 465 tests (19 of them the skipped
+No flaky test is currently known. The suite was at 490 tests (19 of them the skipped
 st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions
