@@ -24,6 +24,12 @@ import java.util.TreeSet;
 @Repository
 public class SystemRepository {
 
+    /** One definition of "the stored gate of system %s", shared by the list and the gate re-read so they cannot drift. */
+    private static final String GATE_OF = """
+            COALESCE((SELECT g.waypoint_symbol FROM gate_waypoints g WHERE g.system_symbol = %1$s),
+                     (SELECT MIN(w.symbol) FROM waypoints w
+                      WHERE w.system_symbol = %1$s AND w.type = 'JUMP_GATE'))""";
+
     private final NamedParameterJdbcTemplate jdbc;
 
     public SystemRepository(NamedParameterJdbcTemplate jdbc) {
@@ -77,6 +83,13 @@ public class SystemRepository {
                 new MapSqlParameterSource().addValue("system", system).addValue("gate", gate)));
     }
 
+    /** The stored gate of a system: its `gate_waypoints` row, else its smallest stored JUMP_GATE waypoint; null when none. */
+    public String findGate(String systemSymbol) {
+        return jdbc.query("SELECT " + GATE_OF.formatted(":symbol") + " AS gate",
+                new MapSqlParameterSource("symbol", systemSymbol),
+                rs -> rs.next() ? rs.getString("gate") : null);
+    }
+
     /** Every known system, sorted by symbol; connections sorted, never the system itself. */
     public List<SystemSummary> findAllKnown() {
         Map<String, List<String>> connections = new LinkedHashMap<>();
@@ -91,15 +104,13 @@ public class SystemRepository {
         return jdbc.getJdbcOperations().query("""
                 SELECT k.symbol, s.x, s.y, s.type,
                        EXISTS (SELECT 1 FROM system_fetches f WHERE f.system_symbol = k.symbol) AS charted,
-                       COALESCE((SELECT g.waypoint_symbol FROM gate_waypoints g WHERE g.system_symbol = k.symbol),
-                                (SELECT MIN(w.symbol) FROM waypoints w
-                                 WHERE w.system_symbol = k.symbol AND w.type = 'JUMP_GATE')) AS gate
+                       %s AS gate
                 FROM (SELECT system_symbol AS symbol FROM system_fetches
                       UNION SELECT symbol FROM systems
                       UNION SELECT connected_symbol FROM system_connections) k
                 LEFT JOIN systems s ON s.symbol = k.symbol
                 ORDER BY k.symbol
-                """,
+                """.formatted(GATE_OF.formatted("k.symbol")),
                 (rs, row) -> {
                     String symbol = rs.getString("symbol");
                     int x = rs.getInt("x");

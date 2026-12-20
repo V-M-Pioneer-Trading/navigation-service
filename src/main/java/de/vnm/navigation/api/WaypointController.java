@@ -6,9 +6,11 @@ import de.vnm.navigation.auth.Scopes;
 import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.introspection.web.AllowPublic;
 import de.vnm.navigation.introspection.web.RequireScope;
+import de.vnm.navigation.service.GateRereadResult;
 import de.vnm.navigation.service.WaypointService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import de.vnm.navigation.api.schema.GateRefreshResponse;
 import de.vnm.navigation.api.schema.Waypoint;
 import de.vnm.navigation.api.schema.SystemWaypointsResponse;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -194,6 +196,49 @@ public class WaypointController {
 
         return ResponseEntity.ok(listBody(waypointService.refreshWaypointsBySystem(
                 systemSymbol, session, callerAuthorization)));
+    }
+
+    @Operation(
+        summary = "Re-read a system's jump gate",
+        description = """
+            Operator path for a jump list that stays empty until a refresh (meta#351). Reads the \
+            system's stored gate waypoint from SpaceTraders and, when it is charted and finished, the \
+            gate itself, then replaces the system's stored connections. At most two game calls: 2 when \
+            the gate is charted and finished, 1 when it is uncharted or under construction, 0 when no \
+            gate is stored (a request to this service; st-gateway may retry a 429 itself). Never walks \
+            the system, never reads a system record. Concurrent clicks on one system share one read. \
+            The connections are not in the body: read them again from `GET /systems`."""
+    )
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "What the re-read found",
+                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = GateRefreshResponse.class))),
+        @ApiResponse(responseCode = "400", description = "Malformed system symbol", content = @Content),
+        @ApiResponse(responseCode = "401", description = "No bearer token, or auth-service says the presented one is not active", content = @Content),
+        @ApiResponse(responseCode = "403", description = "A verified session without the universe:refresh scope", content = @Content),
+        @ApiResponse(responseCode = "409", description = "The game universe was reset while the gate was read; nothing was stored, click again", content = @Content),
+        @ApiResponse(responseCode = "4XX", description = "Any other status st-gateway sent, relayed with its own message and its Retry-After / X-RateLimit-* headers - 429 when the shared rate budget is spent, 401 when the injected agent token was rejected",
+                     content = @Content),
+        @ApiResponse(responseCode = "503", description = "auth-service could not verify a presented token (`the authentication service could not process this request`), or relayed from st-gateway: no SpaceTraders credential configured",
+                     content = @Content),
+        @ApiResponse(responseCode = "504", description = "st-gateway did not answer",
+                     content = @Content),
+        @ApiResponse(responseCode = "502", description = "st-gateway answered with something unreadable",
+                     content = @Content)
+    })
+    @RequireScope(Scopes.UNIVERSE_REFRESH)
+    @PostMapping("/systems/{systemSymbol}/gate/refresh")
+    public ResponseEntity<GateRefreshResponse> refreshGate(
+            @Parameter(description = "System symbol, e.g. X1-FQ86")
+            @PathVariable String systemSymbol,
+            @Parameter(hidden = true)
+            @RequestAttribute(value = CallerAttributes.SESSION_ATTRIBUTE, required = false) Session session,
+            @Parameter(hidden = true)
+            @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
+            String callerAuthorization) {
+
+        GateRereadResult result = waypointService.rereadGate(systemSymbol, session, callerAuthorization);
+        return ResponseEntity.ok(new GateRefreshResponse(
+                GateRefreshResponse.Outcome.valueOf(result.outcome().name()), result.gate()));
     }
 
     /** {@code total} is the number of waypoints in this response, not SpaceTraders' page count. */

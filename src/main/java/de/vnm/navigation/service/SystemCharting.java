@@ -42,6 +42,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * system's gate listing it as a far end, reads it again. An explicit refresh is all or nothing:
  * a failing record or gate read fails the request with nothing changed. A far end is best
  * effort everywhere: the first failure stops the far-end reads and the bundle still commits.
+ *
+ * <h3>The gate re-read is a second, smaller budget (meta#351)</h3>
+ * {@link #rereadGate} runs only on the operator's click: one waypoint read, then one gate read
+ * when the gate is charted and finished. At most two calls, never the walk, never a system record.
  */
 class SystemCharting {
 
@@ -166,23 +170,7 @@ class SystemCharting {
             }
             gateRead = true;
             gateWaypoints.put(systemSymbol, gate);
-            TreeSet<String> farEnds = new TreeSet<>();
-            for (JsonNode element : listed) {
-                try {
-                    if (!element.isTextual()) {
-                        throw new IllegalArgumentException("not a string");
-                    }
-                    String far = Symbols.systemOf(element.asText());
-                    if (!far.equals(systemSymbol)) {
-                        farEnds.add(far);
-                        gateWaypoints.put(far, element.asText());   // the far end's gate, from the answer already read
-                    }
-                } catch (IllegalArgumentException e) {
-                    log.warn("Skipping a gate connection of {} that is not a waypoint symbol: {}",
-                            systemSymbol, element.toString().length() > 80
-                                    ? element.toString().substring(0, 80) : element);
-                }
-            }
+            TreeSet<String> farEnds = farEnds(systemSymbol, listed, gateWaypoints);
             connections.addAll(farEnds);
             int reads = 0;
             for (String far : farEnds) {
@@ -223,38 +211,110 @@ class SystemCharting {
         /** The symbol of the gate worth reading, or null: none, uncharted, or under construction. */
         private String readableGate(List<JsonNode> walked) {
             for (JsonNode waypoint : walked) {
-                if (!"JUMP_GATE".equals(waypoint.path("type").asText())) {
-                    continue;
+                GateState state = gateState(waypoint);
+                if (state != GateState.NOT_A_GATE) {
+                    return state == GateState.READABLE ? waypoint.path("symbol").asText() : null;
                 }
-                boolean uncharted = false;
-                for (JsonNode trait : waypoint.path("traits")) {
-                    uncharted |= "UNCHARTED".equals(trait.path("symbol").asText());
-                }
-                if (uncharted || waypoint.path("isUnderConstruction").asBoolean(false)) {
-                    return null;
-                }
-                return waypoint.path("symbol").asText();
             }
             return null;
         }
 
         private JsonNode readGate(String gate) {
+            return SystemCharting.this.readGate(systemSymbol, gate, callerAuthorization);
+        }
+    }
+
+    /** What a waypoint answer says about a jump gate; one definition for the walk and the gate re-read. */
+    enum GateState { NOT_A_GATE, UNCHARTED, UNDER_CONSTRUCTION, READABLE }
+
+    static GateState gateState(JsonNode waypoint) {
+        if (!"JUMP_GATE".equals(waypoint.path("type").asText())) {
+            return GateState.NOT_A_GATE;
+        }
+        for (JsonNode trait : waypoint.path("traits")) {
+            if ("UNCHARTED".equals(trait.path("symbol").asText())) {
+                return GateState.UNCHARTED;
+            }
+        }
+        return waypoint.path("isUnderConstruction").asBoolean(false) ? GateState.UNDER_CONSTRUCTION : GateState.READABLE;
+    }
+
+    /**
+     * The gate's connections array, or null when the game answers 400 or 404 (final, never retried).
+     * Anything else fails the caller: 401, 403, 429, 5xx, 504 may pass, so the next event retries.
+     */
+    private JsonNode readGate(String systemSymbol, String gate, String callerAuthorization) {
+        try {
+            JsonNode connected = client.fetchJumpGate(systemSymbol, gate, callerAuthorization).path("connections");
+            if (!connected.isArray()) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY,
+                        "SpaceTraders returned a jump gate without a connections array: " + gate);
+            }
+            return connected;
+        } catch (ApiException e) {
+            if (e.getStatus().value() == 400 || e.getStatus().value() == 404) {
+                log.warn("Gate {} cannot be read ({}); its connections stay empty", gate, e.getStatus());
+                return null;   // final: not read, and not a reason to forget what an earlier read stored
+            }
+            throw e;
+        }
+    }
+
+    /** The far-end systems a gate lists (never the system itself), filling each far end's gate waypoint. */
+    private static TreeSet<String> farEnds(String systemSymbol, JsonNode listed, Map<String, String> gateWaypoints) {
+        TreeSet<String> farEnds = new TreeSet<>();
+        for (JsonNode element : listed) {
             try {
-                JsonNode connected = client.fetchJumpGate(systemSymbol, gate, callerAuthorization).path("connections");
-                if (!connected.isArray()) {
-                    throw new ApiException(HttpStatus.BAD_GATEWAY,
-                            "SpaceTraders returned a jump gate without a connections array: " + gate);
+                if (!element.isTextual()) {
+                    throw new IllegalArgumentException("not a string");
                 }
-                return connected;
-            } catch (ApiException e) {
-                // 400 / 404 on a gate is permanent (the game says it cannot be read); anything
-                // else (401, 403, 429, 5xx, 504) may pass, so it fails the bundle and the next
-                // event retries.
-                if (e.getStatus().value() == 400 || e.getStatus().value() == 404) {
-                    log.warn("Gate {} cannot be read ({}); its connections stay empty", gate, e.getStatus());
-                    return null;   // final: not read, and not a reason to forget what an earlier read stored
+                String far = Symbols.systemOf(element.asText());
+                if (!far.equals(systemSymbol)) {
+                    farEnds.add(far);
+                    gateWaypoints.put(far, element.asText());   // the far end's gate, from the answer already read
                 }
-                throw e;
+            } catch (IllegalArgumentException e) {
+                log.warn("Skipping a gate connection of {} that is not a waypoint symbol: {}",
+                        systemSymbol, element.toString().length() > 80
+                                ? element.toString().substring(0, 80) : element);
+            }
+        }
+        return farEnds;
+    }
+
+    /**
+     * The operator's gate re-read (meta#351): at most two game calls, the waypoint then the gate;
+     * one when the gate is uncharted or under construction. No page walk, no system record, no far-end
+     * record. Reads only: the caller writes in one short transaction ({@link GateReread#write}).
+     */
+    GateReread rereadGate(String systemSymbol, String gate, String callerAuthorization) {
+        JsonNode waypoint = client.fetchWaypoint(systemSymbol, gate, callerAuthorization);   // call 1
+        GateState state = gateState(waypoint);
+        if (state == GateState.NOT_A_GATE) {
+            return new GateReread(GateOutcome.NO_GATE, null, null, systemSymbol, List.of(), Map.of());
+        }
+        if (state != GateState.READABLE) {
+            return new GateReread(state == GateState.UNCHARTED ? GateOutcome.UNCHARTED : GateOutcome.UNDER_CONSTRUCTION,
+                    gate, waypoint, systemSymbol, List.of(), Map.of());
+        }
+        JsonNode listed = readGate(systemSymbol, gate, callerAuthorization);   // call 2
+        if (listed == null) {
+            return new GateReread(GateOutcome.UNREADABLE, gate, null, systemSymbol, List.of(), Map.of());
+        }
+        Map<String, String> gateWaypoints = new LinkedHashMap<>();
+        gateWaypoints.put(systemSymbol, gate);
+        List<String> connections = List.copyOf(farEnds(systemSymbol, listed, gateWaypoints));
+        return new GateReread(GateOutcome.READ, gate, waypoint, systemSymbol, connections, gateWaypoints);
+    }
+
+    /** What a gate re-read read. {@code waypoint} is what to store (null: nothing); {@code gateWaypoints} is set for READ only. */
+    record GateReread(GateOutcome outcome, String gate, JsonNode waypoint, String systemSymbol,
+                      List<String> connections, Map<String, String> gateWaypoints) {
+        /** Inside the caller's transaction, after its generation check. The waypoint row is the caller's. */
+        void write(SystemRepository systems) {
+            if (outcome == GateOutcome.READ) {
+                systems.replaceConnections(systemSymbol, connections);
+                systems.upsertGateWaypoints(gateWaypoints);
             }
         }
     }

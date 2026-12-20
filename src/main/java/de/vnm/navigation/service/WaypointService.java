@@ -62,6 +62,9 @@ public class WaypointService {
      * neither takes the other's outcome; both share the pages through {@link #pageFlights}.
      */
     private final SingleFlight<List<JsonNode>> walks = new SingleFlight<>();
+    /** The operator's gate re-reads, one flight per system (meta#351); key `<system>#gate`. */
+    private final SingleFlight<GateRereadResult> gateFlights = new SingleFlight<>();
+    private final SystemRepository systems;
     private final TransactionTemplate transaction;
 
     public WaypointService(WaypointRepository repository,
@@ -76,6 +79,7 @@ public class WaypointService {
         this.systemCache = systemCache;
         this.universe = universe;
         this.spaceTradersClient = spaceTradersClient;
+        this.systems = systems;
         this.charting = new SystemCharting(spaceTradersClient, systems);
         this.json = new CachedJson(objectMapper);
     }
@@ -230,6 +234,42 @@ public class WaypointService {
     public List<JsonNode> refreshWaypointsBySystem(String systemSymbol, Session session,
                                                    String callerAuthorization) {
         return walkSystem(systemSymbol, session, true, true, callerAuthorization);
+    }
+
+    /**
+     * Re-read one system's jump gate on the operator's click (meta#351): at most two game calls (the
+     * gate waypoint, then the gate itself when charted and finished), none when no gate is stored.
+     * Waits for a walk of the system, so it finds the gate that walk stored and never doubles its
+     * reads; concurrent clicks share one pair of calls (the leader's header serves them all).
+     * Reads outside any transaction, then one short write; a reset between the two stores nothing (409).
+     */
+    public GateRereadResult rereadGate(String systemSymbol, Session session, String callerAuthorization) {
+        Symbols.requireSystem(systemSymbol);
+        String context = "gate of " + systemSymbol;
+        LiveFetch.requireSession(session, context);
+        walks.awaitLive(systemSymbol);
+        walks.awaitLive(systemSymbol + REFRESH_SUFFIX);
+        return gateFlights.run(systemSymbol + "#gate", () -> {
+            String gate = systems.findGate(systemSymbol);   // after the walk: it may have stored one
+            if (gate == null) {
+                return new GateRereadResult(GateOutcome.NO_GATE, null);
+            }
+            long generation = universe.generation();   // before any game read
+            SystemCharting.GateReread read = charting.rereadGate(systemSymbol, gate, callerAuthorization);
+            WaypointEntity row = read.waypoint() == null ? null : toEntity(read.waypoint());   // map before writing
+            if (row != null) {
+                transaction.executeWithoutResult(status -> {
+                    if (universe.generation() != generation) {
+                        log.info("Not storing the {}: the universe was reset during its read", context);
+                        throw new ApiException(HttpStatus.CONFLICT,
+                                "The universe was reset while the gate was read; nothing was stored. Click again.");
+                    }
+                    repository.upsert(row);
+                    read.write(systems);
+                });
+            }
+            return new GateRereadResult(read.outcome(), read.gate());
+        });
     }
 
     private WaypointEntity toEntity(JsonNode node) {
