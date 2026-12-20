@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
 import de.vnm.navigation.introspection.TestCenter;
+import de.vnm.navigation.service.ObservationService;
 import de.vnm.navigation.service.SystemService;
 import de.vnm.navigation.service.WaypointService;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code IntrospectionConformanceTest}; this class pins what only this service decides —
  * which route declares what, and what reaches the controller.
  */
-@WebMvcTest({WaypointController.class, SystemController.class})
+@WebMvcTest({WaypointController.class, SystemController.class, ObservationController.class})
 @Import(GlobalExceptionHandler.class)
 class RouteAuthorizationTest {
 
@@ -56,6 +57,7 @@ class RouteAuthorizationTest {
 
     @MockitoBean WaypointService waypointService;
     @MockitoBean SystemService systemService;
+    @MockitoBean ObservationService observationService;
 
     private static final String SYMBOL = "X1-FQ86-B29";
     private static final String READ = "/api/navigation/v1/waypoints/" + SYMBOL;
@@ -220,6 +222,37 @@ class RouteAuthorizationTest {
     void refresh_withASessionHoldingNoScopeAtAll_is403() throws Exception {
         expectRejection(mockMvc.perform(post(REFRESH).header("Authorization", TestCenter.SCOPELESS_BEARER)),
                 403, "this action requires a scope this session does not carry");
+    }
+
+    // ── the observations route: fleet:control, not universe:refresh ──────────────────────
+
+    private static final String OBSERVE = "/api/navigation/v1/universe/observations";
+    private static final String OBSERVATION = "{\"kind\":\"chart\",\"data\":{},\"receivedAt\":\"2026-12-20T10:00:00Z\"}";
+
+    @Test
+    void observe_withoutAToken_is401AndNothingIsStored() throws Exception {
+        expectRejection(mockMvc.perform(post(OBSERVE).contentType("application/json").content(OBSERVATION)),
+                401, "a bearer token is required");
+
+        verifyNoInteractions(observationService);
+    }
+
+    @Test
+    void observe_withOnlyUniverseRefresh_is403() throws Exception {
+        expectRejection(mockMvc.perform(post(OBSERVE).header("Authorization", TestCenter.OPERATOR_BEARER)
+                        .contentType("application/json").content(OBSERVATION)),
+                403, "this action requires a scope this session does not carry");
+
+        verifyNoInteractions(observationService);
+    }
+
+    @Test
+    void observe_withFleetControl_reachesTheServiceAnswering204() throws Exception {
+        mockMvc.perform(post(OBSERVE).header("Authorization", TestCenter.FLEET_CONTROL_BEARER)
+                        .contentType("application/json").content(OBSERVATION))
+               .andExpect(status().isNoContent());
+
+        verify(observationService).record(eq("chart"), any(), eq("2026-12-20T10:00:00Z"));
     }
 
     @Test

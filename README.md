@@ -186,6 +186,7 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 | `GET /api/navigation/v1/…` (the 4 live-capable reads) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
 | `POST /api/navigation/v1/…/refresh` (4 refreshes) | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/universe/observations` | `@RequireScope("fleet:control")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
 
@@ -332,10 +333,22 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
 | `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). `gate` = the system's jump gate waypoint symbol (the value a jump takes), null = not stored. |
+| `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan or chart call answered (body `{kind: scan-systems\|scan-waypoints\|chart, data, receivedAt}`, answer 204); see [Observations](#observations). |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |
+
+### Observations
+
+fleet-service hands over what a ship's scan or chart answered, right after its own game call, with the operator's token (`fleet:control`). This service makes no game call for it and never writes `system_fetches`, so a system still gets its first walk. One short write transaction, after every check passed; any bad element (symbol, system match, integer position, more than 1000 elements, a body over 1 MiB) rejects the whole answer with `400` (`413` for size).
+
+- `scan-systems`: adds each system not yet stored; a stored system is kept.
+- `scan-waypoints`: overlays a waypoint that is already stored (type, position, orbitals, traits, and chart or faction when the scan carries them); modifiers, orbits and construction state stay. An absent waypoint is not inserted. A stored `UNCHARTED` trait stays when the scan carries no `chart`.
+- `chart`: upserts the full waypoint.
+- An answer received before the stored universe's reset date is dropped (still `204`).
+
+Charting a jump gate does not fill its connections; only a gate read does (meta#351).
 
 Every `GET` above accepts `?forceRefresh=true`. It fetches live like the matching
 `POST …/refresh`, but it is a `GET`: any verified session may use it, and an anonymous

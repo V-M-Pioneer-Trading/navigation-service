@@ -111,6 +111,9 @@ class OpenApiBodiesTest {
         return mapper.readTree(served);
     }
 
+    /** Routes answering 204: no success body to type. */
+    private static final Set<String> NO_BODY = Set.of("post /api/navigation/v1/universe/observations");
+
     @Test
     void everyNavigationOperationIsCoveredByTheList() throws Exception {
         Set<String> served = new TreeSet<>();
@@ -122,7 +125,9 @@ class OpenApiBodiesTest {
                     method -> served.add(method + " " + path.getKey()));
         });
 
-        assertThat(served).containsExactlyInAnyOrderElementsOf(ROUTE_MODEL.keySet());
+        Set<String> known = new TreeSet<>(ROUTE_MODEL.keySet());
+        known.addAll(NO_BODY);
+        assertThat(served).containsExactlyInAnyOrderElementsOf(known);
     }
 
     @Test
