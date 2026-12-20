@@ -21,6 +21,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - `POST /waypoints/{symbol}/refresh` `@RequireScope(universe:refresh)` `src/main/java/de/vnm/navigation/api/WaypointController.java:103-104`
 - `GET /systems/{systemSymbol}/waypoints?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/WaypointController.java:142-148`
 - `POST /systems/{systemSymbol}/waypoints/refresh` scope `universe:refresh` `src/main/java/de/vnm/navigation/api/WaypointController.java:177-178`
+- `POST /systems/{systemSymbol}/gate/refresh` scope `universe:refresh`, the operator's gate re-read: 2 game calls at most `src/main/java/de/vnm/navigation/api/WaypointController.java:229`, `src/main/java/de/vnm/navigation/service/SystemCharting.java:290`
 - `GET /waypoints/{symbol}/market?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/MarketController.java:53-59`; `POST .../market/refresh` `src/main/java/de/vnm/navigation/api/MarketController.java:88-89`
 - `GET /waypoints/{symbol}/shipyard?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/ShipyardController.java:52-58`; `POST .../shipyard/refresh` `src/main/java/de/vnm/navigation/api/ShipyardController.java:87-88`
 - Scope literal `universe:refresh`. `src/main/java/de/vnm/navigation/auth/Scopes.java:12`
