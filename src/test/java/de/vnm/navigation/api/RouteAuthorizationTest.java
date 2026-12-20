@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
 import de.vnm.navigation.introspection.TestCenter;
+import de.vnm.navigation.service.GateOutcome;
+import de.vnm.navigation.service.GateRereadResult;
 import de.vnm.navigation.service.ObservationService;
 import de.vnm.navigation.service.SystemService;
 import de.vnm.navigation.service.WaypointService;
@@ -222,6 +224,31 @@ class RouteAuthorizationTest {
     void refresh_withASessionHoldingNoScopeAtAll_is403() throws Exception {
         expectRejection(mockMvc.perform(post(REFRESH).header("Authorization", TestCenter.SCOPELESS_BEARER)),
                 403, "this action requires a scope this session does not carry");
+    }
+
+    // ── the gate re-read (meta#351): universe:refresh, it spends the shared rate budget ──
+
+    private static final String GATE_REFRESH = "/api/navigation/v1/systems/X1-FQ86/gate/refresh";
+
+    @Test
+    void gateRefresh_withoutAHeader_is401_andWithFleetControlOnly_is403() throws Exception {
+        expectRejection(mockMvc.perform(post(GATE_REFRESH)), 401, "a bearer token is required");
+        expectRejection(mockMvc.perform(post(GATE_REFRESH).header("Authorization", TestCenter.FLEET_CONTROL_BEARER)),
+                403, "this action requires a scope this session does not carry");
+
+        verifyNoInteractions(waypointService);
+    }
+
+    @Test
+    void gateRefresh_withTheScope_reachesTheServiceWithTheHeaderAsSent() throws Exception {
+        when(waypointService.rereadGate(eq("X1-FQ86"), any(Session.class), any()))
+                .thenReturn(new GateRereadResult(GateOutcome.READ, "X1-FQ86-I1"));
+
+        mockMvc.perform(post(GATE_REFRESH).header("Authorization", TestCenter.OPERATOR_BEARER))
+               .andExpect(status().isOk())
+               .andExpect(content().json("{\"outcome\":\"READ\",\"gate\":\"X1-FQ86-I1\"}"));
+
+        verify(waypointService).rereadGate("X1-FQ86", TestCenter.OPERATOR, TestCenter.OPERATOR_BEARER);
     }
 
     // ── the observations route: fleet:control, not universe:refresh ──────────────────────

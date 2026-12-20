@@ -125,7 +125,7 @@ in a transaction; every upstream read of a walk happens before it, outside any t
 
 `GET /api/navigation/v1/systems` never calls SpaceTraders. What it lists is filled by the
 walk of a system (its write phase, in the same transaction as the walk's own rows), on exactly two events: a session read of a system
-that has no `system_fetches` row (its first walk), and `POST .../waypoints/refresh`. A
+that has no `system_fetches` row (its first walk), and `POST .../waypoints/refresh`; since meta#351 also the operator's `POST .../gate/refresh`, which re-reads only the system's gate (see the end of this section). A
 `forceRefresh` read of a system that is already walked stays a plain walk. Everything else
 (a second read, a second ship, a poll of the list, a retry) costs the game nothing, and there
 is no timer.
@@ -171,6 +171,21 @@ nothing. A system whose record another walk in flight has already taken is skipp
 twice and not waited for: that walk's commit stores it (if that walk fails, the record stays
 unread until the next event that reads it).
 
+### The gate re-read (meta#351)
+
+The gate of a freshly reached system is usually uncharted, so its `connections` stay `[]` until
+something reads it again. `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh`
+(`universe:refresh`) is that something, for one system, at a fixed cost per request of this
+service: **2 game calls** when the stored gate waypoint is charted and finished (the waypoint, then
+the gate), **1** when it is still uncharted or under construction (outcome `UNCHARTED` /
+`UNDER_CONSTRUCTION`, connections untouched), **0** when no gate is stored (`NO_GATE`). It never
+walks the system, never reads the system record and never reads a far end: the far ends are
+stored and listed by symbol only. (st-gateway may retry a 429 itself, as for every call.) A gate
+answering 400 or 404 is `UNREADABLE`, nothing stored; any other failure is relayed and nothing
+is stored. It waits for a walk of the same system, and concurrent clicks share one pair of calls.
+Reads happen outside any transaction, then one short write; if the universe was reset between
+the two, nothing is stored and the answer is `409`. Pinned by `GateRereadIntegrationTest`.
+
 ## Authentication
 
 This service verifies no token itself. When a request carries a bearer token it asks
@@ -185,7 +200,7 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 |-------|-------------|---------------------------|------------------------|
 | `GET /api/navigation/v1/…` (the 4 live-capable reads) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
-| `POST /api/navigation/v1/…/refresh` (4 refreshes) | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/…/refresh` (4 refreshes) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
 | `POST /api/navigation/v1/universe/observations` | `@RequireScope("fleet:control")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
@@ -333,6 +348,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
 | `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read only on a first walk and on an explicit refresh). `gate` = the system's jump gate waypoint symbol (the value a jump takes), null = not stored. |
+| `POST` | `/api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `universe:refresh`. Re-reads the system's stored jump gate (meta#351): at most 2 game calls (the gate waypoint, then the gate when charted and finished), 1 when it is uncharted or under construction, 0 when no gate is stored. Never walks the system, never reads a system record. Body `{outcome: READ\|UNCHARTED\|UNDER_CONSTRUCTION\|NO_GATE\|UNREADABLE, gate}`; `409` when the universe was reset during the read. See [What a first walk costs](#what-a-first-walk-costs-the-known-systems-list). |
 | `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan or chart call answered (body `{kind: scan-systems\|scan-waypoints\|chart, data, receivedAt}`, answer 204); see [Observations](#observations). |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |

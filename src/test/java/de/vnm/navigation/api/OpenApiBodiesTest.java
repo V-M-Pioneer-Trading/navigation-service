@@ -76,6 +76,7 @@ class OpenApiBodiesTest {
         route("get /api/navigation/v1/systems/{systemSymbol}/waypoints", "SystemWaypointsResponse", LIST_LEAVES);
         route("post /api/navigation/v1/systems/{systemSymbol}/waypoints/refresh", "SystemWaypointsResponse", LIST_LEAVES);
         route("get /api/navigation/v1/systems", "KnownSystemsResponse", SYSTEMS_LEAVES);
+        route("post /api/navigation/v1/systems/{systemSymbol}/gate/refresh", "GateRefreshResponse", List.of("outcome", "gate"));
         route("get /api/navigation/v1/waypoints/{symbol}/market", "Market", MARKET_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/market/refresh", "Market", MARKET_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/shipyard", "Shipyard", SHIPYARD_LEAVES);
@@ -94,6 +95,7 @@ class OpenApiBodiesTest {
             Map.entry("SystemWaypointsResponse", Set.of("data", "total")),
             Map.entry("KnownSystemsResponse", Set.of("data", "total")),
             Map.entry("KnownSystem", Set.of("symbol", "charted", "connections")),
+            Map.entry("GateRefreshResponse", Set.of("outcome")),
             Map.entry("Market", Set.of("symbol")),
             Map.entry("TradeGood", Set.of()),
             Map.entry("MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice")),
