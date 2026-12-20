@@ -11,5 +11,12 @@ public final class Scopes {
      */
     public static final String UNIVERSE_REFRESH = "universe:refresh";
 
+    /**
+     * May hand this service what the caller's own scan or chart call answered (meta#344). The
+     * caller already proved this scope to fleet-service, which forwards the same token; the
+     * route stores only what that game call returned and makes no game call itself.
+     */
+    public static final String FLEET_CONTROL = "fleet:control";
+
     private Scopes() {}
 }
