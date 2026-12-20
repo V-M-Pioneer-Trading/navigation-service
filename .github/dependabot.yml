@@ -10,6 +10,9 @@ updates:
     ignore:
       - dependency-name: gradle/actions
         update-types: ["version-update:semver-major"]
+      # Dependabot names the subpath action in full (PR #43), so the entry above does not match it.
+      - dependency-name: gradle/actions/setup-gradle
+        update-types: ["version-update:semver-major"]
     # Minor and patch bumps of every action arrive as one PR; a major still
     # opens its own PR, since it needs a human review.
     groups:
