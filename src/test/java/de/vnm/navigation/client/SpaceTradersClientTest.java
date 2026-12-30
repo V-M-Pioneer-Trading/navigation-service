@@ -108,6 +108,17 @@ class SpaceTradersClientTest {
     }
 
     @Test
+    void fetchConstruction_asksForTheSiteOfThatWaypointAndForwardsTheCallersSession() {
+        server.expect(requestTo(BASE + "/systems/X1-FQ86/waypoints/X1-FQ86-I52/construction"))
+              .andExpect(header(HttpHeaders.AUTHORIZATION, CALLER_SESSION))
+              .andRespond(withSuccess("{\"data\":{\"symbol\":\"X1-FQ86-I52\",\"isComplete\":false,\"materials\":[]}}",
+                      MediaType.APPLICATION_JSON));
+
+        assertThat(client.fetchConstruction("X1-FQ86", "X1-FQ86-I52", CALLER_SESSION).path("symbol").asText())
+                .isEqualTo("X1-FQ86-I52");
+    }
+
+    @Test
     void fetchSystem_withoutASession_sendsNoAuthorization() {
         server.expect(requestTo(BASE + "/systems/X1-FQ86"))
               .andExpect(headerDoesNotExist(HttpHeaders.AUTHORIZATION))

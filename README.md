@@ -31,7 +31,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints")]
+    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints, construction_sites")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -349,7 +349,9 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
 | `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read on a first walk, on an explicit refresh and on the operator's gate re-read). `gate` = the system's jump gate waypoint symbol (the value a jump takes), null = not stored. |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `universe:refresh`. Re-reads the system's stored jump gate (meta#351): at most 2 game calls (the gate waypoint, then the gate when charted and finished), 1 when it is uncharted or under construction, 0 when no gate is stored. Never walks the system, never reads a system record. Body `{outcome: READ\|UNCHARTED\|UNDER_CONSTRUCTION\|NO_GATE\|UNREADABLE, gate}`; `409` when the universe was reset during the read. See [What a first walk costs](#what-a-first-walk-costs-the-known-systems-list). |
-| `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan or chart call answered (body `{kind: scan-systems\|scan-waypoints\|chart, data, receivedAt}`, answer 204); see [Observations](#observations). |
+| `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan or chart call answered (body `{kind: scan-systems\|scan-waypoints\|chart\|construction-supply, data, receivedAt}`, answer 204); see [Observations](#observations). |
+| `GET`  | `/api/navigation/v1/waypoints/{symbol}/construction`   | The stored construction site; see [Construction sites](#construction-sites). |
+| `POST` | `/api/navigation/v1/waypoints/{symbol}/construction/refresh` | `universe:refresh`. One game call. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
@@ -390,6 +392,19 @@ Single resources return the raw SpaceTraders object. System listings wrap it:
 ```
 
 `total` is the number of waypoints in this response, not SpaceTraders' page count.
+
+### Construction sites
+
+`GET .../construction` answers from the store alone, for everyone:
+`{symbol, site: null | {isComplete, readAt, materials: [{tradeSymbol, required, fulfilled}]}}`.
+`site: null` means "not stored"; it never calls the game. Two things write a site: a supply's
+answer handed over to `/universe/observations` (kind `construction-supply`, only
+`data.construction` is read, no game call; dropped when the stored site is already further, since
+two answers can cross) and the refresh (one game call, shared by concurrent clicks, may lower a
+number; 409 without a call when the stored waypoint is not under construction). A system walk reads
+no sites. A complete site sets the stored waypoint's `isUnderConstruction` to `false`, and a later
+walk cannot set it back; the jump list still needs the gate re-read. The other way round, a
+waypoint stored as finished makes its site read as complete.
 
 ### Errors
 
@@ -453,7 +468,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **A game reset empties the store, with a lag (meta#309).** The service reads auth-service's public
   `/auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`, which must end in `/introspect`) at startup and
   every 60 s, with a 2 s timeout, and compares its `resetDate` with the one in `universe_state`. A newer date
-  drops waypoints, markets, shipyards, systems, system walks, gate connections and gate waypoints in one transaction, and
+  drops waypoints, markets, shipyards, construction sites, systems, system walks, gate connections and gate waypoints in one transaction, and
   logs one `Universe reset seen` line; the next walk refills them from the game, so the refill costs the usual
   first-walk calls again (nothing else is spent: the check never calls the game). Limits: detection lags
   auth-service's own (up to 1 h near a predicted reset, up to 24 h otherwise); the date moves only after

@@ -70,6 +70,10 @@ class OpenApiBodiesTest {
     private static final List<String> SHIPYARD_LEAVES = List.of(
             "shipTypes[].type", "ships[].type", "ships[].purchasePrice");
 
+    private static final List<String> CONSTRUCTION_LEAVES = List.of(
+            "symbol", "site.isComplete", "site.readAt", "site.materials[].tradeSymbol",
+            "site.materials[].required", "site.materials[].fulfilled");
+
     static {
         route("get /api/navigation/v1/waypoints/{symbol}", "Waypoint", WAYPOINT_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/refresh", "Waypoint", WAYPOINT_LEAVES);
@@ -77,6 +81,8 @@ class OpenApiBodiesTest {
         route("post /api/navigation/v1/systems/{systemSymbol}/waypoints/refresh", "SystemWaypointsResponse", LIST_LEAVES);
         route("get /api/navigation/v1/systems", "KnownSystemsResponse", SYSTEMS_LEAVES);
         route("post /api/navigation/v1/systems/{systemSymbol}/gate/refresh", "GateRefreshResponse", List.of("outcome", "gate"));
+        route("get /api/navigation/v1/waypoints/{symbol}/construction", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
+        route("post /api/navigation/v1/waypoints/{symbol}/construction/refresh", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/market", "Market", MARKET_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/market/refresh", "Market", MARKET_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/shipyard", "Shipyard", SHIPYARD_LEAVES);
@@ -96,6 +102,9 @@ class OpenApiBodiesTest {
             Map.entry("KnownSystemsResponse", Set.of("data", "total")),
             Map.entry("KnownSystem", Set.of("symbol", "charted", "connections")),
             Map.entry("GateRefreshResponse", Set.of("outcome")),
+            Map.entry("ConstructionSiteResponse", Set.of("symbol")),
+            Map.entry("ConstructionSite", Set.of("isComplete", "readAt", "materials")),
+            Map.entry("ConstructionMaterial", Set.of("tradeSymbol", "required", "fulfilled")),
             Map.entry("Market", Set.of("symbol")),
             Map.entry("TradeGood", Set.of()),
             Map.entry("MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice")),

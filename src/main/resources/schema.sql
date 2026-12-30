@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS shipyards (
 
 CREATE INDEX IF NOT EXISTS idx_shipyards_system_symbol ON shipyards(system_symbol);
 
+-- The stored construction site of a waypoint (meta#520), written by a supply's answer or a refresh.
+CREATE TABLE IF NOT EXISTS construction_sites (
+    symbol        TEXT NOT NULL PRIMARY KEY,
+    system_symbol TEXT NOT NULL,
+    raw_json      TEXT NOT NULL,
+    fetched_at    TEXT NOT NULL
+);
+
 -- Marks systems whose full waypoint listing has been walked and cached. Kept separate
 -- from `waypoints` because a row there may come from a single-waypoint lookup, which
 -- says nothing about whether the rest of the system is cached.

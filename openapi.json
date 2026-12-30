@@ -12,6 +12,10 @@
   ],
   "tags": [
     {
+      "description": "What a waypoint under construction still needs",
+      "name": "Construction"
+    },
+    {
       "description": "Market lookup and cache management",
       "name": "Market"
     },
@@ -255,18 +259,18 @@
     },
     "/api/navigation/v1/universe/observations": {
       "post": {
-        "description": "Body: `{kind: scan-systems | scan-waypoints | chart, data: the game answer's data, verbatim, receivedAt: ISO-8601}`. For fleet-service, right after a scan or chart game call, with the operator's own token. Stores the answer in the universe data and makes no game call: `scan-systems` adds systems not yet known; `scan-waypoints` overlays waypoints already stored (an absent waypoint is not inserted, and a stored `UNCHARTED` trait stays unless the scan carries a `chart`); `chart` upserts the full waypoint. Any bad element rejects the whole answer with 400; an answer received before the stored universe's reset is dropped, still 204. Never marks a system as walked.",
+        "description": "Body: `{kind: scan-systems | scan-waypoints | chart | construction-supply, data: the game answer's data, verbatim, receivedAt: ISO-8601}`. For fleet-service, right after such a game call, with the operator's own token. Stores the answer in the universe data and makes no game call: `scan-systems` adds systems not yet known; `scan-waypoints` overlays waypoints already stored (an absent waypoint is not inserted, and a stored `UNCHARTED` trait stays unless the scan carries a `chart`); `chart` upserts the full waypoint. Any bad element rejects the whole answer with 400; an answer received before the stored universe's reset is dropped, still 204. Never marks a system as walked. `construction-supply` reads `data.construction` only and stores the site, unless the stored one is already further; a complete site ends the stored waypoint's construction.",
         "operationId": "observe",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
                 "required": [
                   "data",
                   "kind",
                   "receivedAt"
-                ]
+                ],
+                "type": "object"
               }
             }
           },
@@ -283,7 +287,7 @@
             "description": "Body over 1 MiB"
           }
         },
-        "summary": "Store what a scan or chart call answered",
+        "summary": "Store what a scan, chart or construction supply call answered",
         "tags": [
           "Universe"
         ]
@@ -350,6 +354,105 @@
         "summary": "Get waypoint by symbol",
         "tags": [
           "Waypoints"
+        ]
+      }
+    },
+    "/api/navigation/v1/waypoints/{symbol}/construction": {
+      "get": {
+        "description": "From the store alone for every caller, signed in or not: never a game call. `site: null` means not stored. A site is stored by a supply's answer or by the refresh. `isComplete` is also true when the stored waypoint is no longer under construction.",
+        "operationId": "getConstructionSite",
+        "parameters": [
+          {
+            "description": "Waypoint symbol, e.g. X1-FQ86-I52",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConstructionSiteResponse"
+                }
+              }
+            },
+            "description": "The stored site, or null"
+          },
+          "400": {
+            "description": "Malformed waypoint symbol"
+          },
+          "401": {
+            "description": "auth-service says a presented token is not active"
+          },
+          "503": {
+            "description": "auth-service could not verify a presented token"
+          }
+        },
+        "summary": "Get the stored construction site of a waypoint",
+        "tags": [
+          "Construction"
+        ]
+      }
+    },
+    "/api/navigation/v1/waypoints/{symbol}/construction/refresh": {
+      "post": {
+        "description": "Exactly one game call; concurrent clicks on one waypoint share it. Replaces the stored site, except that a supply stored while the read ran is not lowered. A complete site also ends the stored waypoint's construction.",
+        "operationId": "refreshConstructionSite",
+        "parameters": [
+          {
+            "description": "Waypoint symbol, e.g. X1-FQ86-I52",
+            "in": "path",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConstructionSiteResponse"
+                }
+              }
+            },
+            "description": "The stored site after the read"
+          },
+          "400": {
+            "description": "Malformed waypoint symbol"
+          },
+          "401": {
+            "description": "No bearer token, or auth-service says the presented one is not active"
+          },
+          "403": {
+            "description": "A verified session without the universe:refresh scope"
+          },
+          "409": {
+            "description": "The stored waypoint is not under construction (no game call), or the game universe was reset while the site was read (nothing stored)"
+          },
+          "4XX": {
+            "description": "Any other status st-gateway sent, relayed with its own message and its Retry-After / X-RateLimit-* headers - 429 when the shared rate budget is spent, 401 when the injected agent token was rejected"
+          },
+          "502": {
+            "description": "st-gateway answered with something unreadable"
+          },
+          "503": {
+            "description": "auth-service could not verify a presented token (`the authentication service could not process this request`), or relayed from st-gateway: no SpaceTraders credential configured"
+          },
+          "504": {
+            "description": "st-gateway did not answer"
+          }
+        },
+        "summary": "Re-read a construction site",
+        "tags": [
+          "Construction"
         ]
       }
     },
@@ -678,9 +781,72 @@
   },
   "components": {
     "schemas": {
-      "GateRefreshResponse": {
+      "ConstructionMaterial": {
+        "required": [
+          "fulfilled",
+          "required",
+          "tradeSymbol"
+        ],
         "type": "object",
-        "additionalProperties": true,
+        "properties": {
+          "fulfilled": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "required": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "tradeSymbol": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ConstructionSite": {
+        "required": [
+          "isComplete",
+          "materials",
+          "readAt"
+        ],
+        "type": "object",
+        "properties": {
+          "isComplete": {
+            "type": "boolean"
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConstructionMaterial"
+            }
+          },
+          "readAt": {
+            "type": "string",
+            "description": "When the stored numbers were read, ISO-8601"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ConstructionSiteResponse": {
+        "required": [
+          "symbol"
+        ],
+        "type": "object",
+        "properties": {
+          "site": {
+            "$ref": "#/components/schemas/ConstructionSite"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "GateRefreshResponse": {
+        "required": [
+          "outcome"
+        ],
+        "type": "object",
         "properties": {
           "gate": {
             "type": "string",
@@ -700,13 +866,15 @@
             ]
           }
         },
-        "required": [
-          "outcome"
-        ]
+        "additionalProperties": true
       },
       "KnownSystem": {
+        "required": [
+          "charted",
+          "connections",
+          "symbol"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "charted": {
             "type": "boolean",
@@ -749,15 +917,14 @@
             "nullable": true
           }
         },
-        "required": [
-          "charted",
-          "connections",
-          "symbol"
-        ]
+        "additionalProperties": true
       },
       "KnownSystemsResponse": {
+        "required": [
+          "data",
+          "total"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "data": {
             "type": "array",
@@ -770,14 +937,13 @@
             "format": "int32"
           }
         },
-        "required": [
-          "data",
-          "total"
-        ]
+        "additionalProperties": true
       },
       "Market": {
+        "required": [
+          "symbol"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "exchange": {
             "type": "array",
@@ -807,13 +973,15 @@
             }
           }
         },
-        "required": [
-          "symbol"
-        ]
+        "additionalProperties": true
       },
       "MarketTradeGood": {
+        "required": [
+          "purchasePrice",
+          "sellPrice",
+          "symbol"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "activity": {
             "type": "string"
@@ -840,15 +1008,10 @@
             "type": "string"
           }
         },
-        "required": [
-          "purchasePrice",
-          "sellPrice",
-          "symbol"
-        ]
+        "additionalProperties": true
       },
       "Shipyard": {
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "modificationsFee": {
             "type": "integer",
@@ -869,11 +1032,15 @@
           "symbol": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": true
       },
       "ShipyardShip": {
+        "required": [
+          "purchasePrice",
+          "type"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "activity": {
             "type": "string"
@@ -895,26 +1062,26 @@
             "type": "string"
           }
         },
-        "required": [
-          "purchasePrice",
-          "type"
-        ]
+        "additionalProperties": true
       },
       "ShipyardShipType": {
+        "required": [
+          "type"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "type": {
             "type": "string"
           }
         },
-        "required": [
-          "type"
-        ]
+        "additionalProperties": true
       },
       "SystemWaypointsResponse": {
+        "required": [
+          "data",
+          "total"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "data": {
             "type": "array",
@@ -927,14 +1094,10 @@
             "format": "int32"
           }
         },
-        "required": [
-          "data",
-          "total"
-        ]
+        "additionalProperties": true
       },
       "TradeGood": {
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "description": {
             "type": "string"
@@ -945,11 +1108,18 @@
           "symbol": {
             "type": "string"
           }
-        }
+        },
+        "additionalProperties": true
       },
       "Waypoint": {
+        "required": [
+          "symbol",
+          "traits",
+          "type",
+          "x",
+          "y"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "isUnderConstruction": {
             "type": "boolean"
@@ -981,17 +1151,13 @@
             "format": "int32"
           }
         },
-        "required": [
-          "symbol",
-          "traits",
-          "type",
-          "x",
-          "y"
-        ]
+        "additionalProperties": true
       },
       "WaypointTrait": {
+        "required": [
+          "symbol"
+        ],
         "type": "object",
-        "additionalProperties": true,
         "properties": {
           "description": {
             "type": "string"
@@ -1003,9 +1169,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "symbol"
-        ]
+        "additionalProperties": true
       }
     }
   }
