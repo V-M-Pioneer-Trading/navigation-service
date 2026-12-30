@@ -70,6 +70,10 @@ class OpenApiBodiesTest {
     private static final List<String> SHIPYARD_LEAVES = List.of(
             "shipTypes[].type", "ships[].type", "ships[].purchasePrice");
 
+    private static final List<String> CONSTRUCTION_LEAVES = List.of(
+            "symbol", "site.isComplete", "site.readAt", "site.materials[].tradeSymbol",
+            "site.materials[].required", "site.materials[].fulfilled");
+
     static {
         route("get /api/navigation/v1/waypoints/{symbol}", "Waypoint", WAYPOINT_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/refresh", "Waypoint", WAYPOINT_LEAVES);
@@ -77,6 +81,8 @@ class OpenApiBodiesTest {
         route("post /api/navigation/v1/systems/{systemSymbol}/waypoints/refresh", "SystemWaypointsResponse", LIST_LEAVES);
         route("get /api/navigation/v1/systems", "KnownSystemsResponse", SYSTEMS_LEAVES);
         route("post /api/navigation/v1/systems/{systemSymbol}/gate/refresh", "GateRefreshResponse", List.of("outcome", "gate"));
+        route("get /api/navigation/v1/waypoints/{symbol}/construction", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
+        route("post /api/navigation/v1/waypoints/{symbol}/construction/refresh", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/market", "Market", MARKET_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/market/refresh", "Market", MARKET_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/shipyard", "Shipyard", SHIPYARD_LEAVES);
@@ -96,6 +102,9 @@ class OpenApiBodiesTest {
             Map.entry("KnownSystemsResponse", Set.of("data", "total")),
             Map.entry("KnownSystem", Set.of("symbol", "charted", "connections")),
             Map.entry("GateRefreshResponse", Set.of("outcome")),
+            Map.entry("ConstructionSiteResponse", Set.of("symbol", "site")),
+            Map.entry("ConstructionSite", Set.of("isComplete", "readAt", "materials")),
+            Map.entry("ConstructionMaterial", Set.of("tradeSymbol", "required", "fulfilled")),
             Map.entry("Market", Set.of("symbol")),
             Map.entry("TradeGood", Set.of()),
             Map.entry("MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice")),
@@ -130,6 +139,17 @@ class OpenApiBodiesTest {
         Set<String> known = new TreeSet<>(ROUTE_MODEL.keySet());
         known.addAll(NO_BODY);
         assertThat(served).containsExactlyInAnyOrderElementsOf(known);
+    }
+
+    /** A site nobody read is {@code site: null} on the wire, so a generated client must type it so. */
+    @Test
+    void theConstructionSiteMayBeNull() throws Exception {
+        JsonNode site = spec().path("components").path("schemas").path("ConstructionSiteResponse")
+                .path("properties").path("site");
+
+        assertThat(site.path("nullable").asBoolean()).isTrue();
+        assertThat(site.path("type").asText()).isEqualTo("object");
+        assertThat(site.path("allOf").get(0).path("$ref").asText()).isEqualTo("#/components/schemas/ConstructionSite");
     }
 
     @Test
@@ -207,8 +227,8 @@ class OpenApiBodiesTest {
     }
 
     private void visit(JsonNode spec, JsonNode node, Set<String> seen) {
-        if (node.has("$ref")) {
-            walk(spec, node.get("$ref").asText(), seen);
+        if (node.has("$ref") || isNullableRef(node)) {
+            walk(spec, refOf(node), seen);
         } else if (node.has("items")) {
             visit(spec, node.get("items"), seen);
         } else {
@@ -224,7 +244,16 @@ class OpenApiBodiesTest {
     }
 
     private static JsonNode deref(JsonNode spec, JsonNode node) {
-        return node.has("$ref") ? resolve(spec, node.get("$ref").asText()) : node;
+        return node.has("$ref") || isNullableRef(node) ? resolve(spec, refOf(node)) : node;
+    }
+
+    /** OpenAPI 3.0 ignores {@code nullable} beside a {@code $ref}: a nullable object is a wrapper around it. */
+    private static boolean isNullableRef(JsonNode node) {
+        return node.path("nullable").asBoolean() && node.path("allOf").size() == 1;
+    }
+
+    private static String refOf(JsonNode node) {
+        return (node.has("$ref") ? node : node.path("allOf").get(0)).path("$ref").asText();
     }
 
     private static List<String> fieldNames(JsonNode node) {

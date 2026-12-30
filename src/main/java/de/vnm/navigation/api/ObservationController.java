@@ -40,16 +40,18 @@ public class ObservationController {
     }
 
     @Operation(
-        summary = "Store what a scan or chart call answered",
+        summary = "Store what a scan, chart or construction supply call answered",
         description = """
-            Body: `{kind: scan-systems | scan-waypoints | chart, data: the game answer's data, verbatim, \
-            receivedAt: ISO-8601}`. For fleet-service, right after a scan or chart game call, with the operator's own \
+            Body: `{kind: scan-systems | scan-waypoints | chart | construction-supply, data: the game answer's data, verbatim, \
+            receivedAt: ISO-8601}`. For fleet-service, right after such a game call, with the operator's own \
             token. Stores the answer in the universe data and makes no game call: `scan-systems` \
             adds systems not yet known; `scan-waypoints` overlays waypoints already stored (an \
             absent waypoint is not inserted, and a stored `UNCHARTED` trait stays unless the scan \
             carries a `chart`); `chart` upserts the full waypoint. Any bad element rejects the whole \
             answer with 400; an answer received before the stored universe's reset is dropped, \
-            still 204. Never marks a system as walked.""",
+            still 204. Never marks a system as walked. `construction-supply` reads \
+            `data.construction` only and stores the site, unless the stored one is already further; a \
+            complete site ends the stored waypoint's construction.""",
         requestBody = @RequestBody(required = true, content = @Content(mediaType = "application/json",
                 schema = @Schema(type = "object", requiredProperties = {"kind", "data", "receivedAt"})))
     )

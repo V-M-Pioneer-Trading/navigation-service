@@ -20,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Stores what a scan or chart call answered (meta#344). The caller made the game call; this
+ * Stores what a scan or chart call (meta#344) or a construction supply (meta#520) answered. The caller made the game call; this
  * service makes none, never touches {@code system_fetches}, and writes in one short transaction
  * after every check has passed. Any bad element rejects the whole answer.
  */
@@ -35,15 +35,18 @@ public class ObservationService {
     private final WaypointRepository waypoints;
     private final SystemRepository systems;
     private final UniverseStateRepository universe;
+    private final ConstructionService construction;
     private final ObjectMapper mapper;
     private final TransactionTemplate transaction;
 
     public ObservationService(WaypointRepository waypoints, SystemRepository systems,
-                              UniverseStateRepository universe, ObjectMapper mapper,
+                              UniverseStateRepository universe, ConstructionService construction,
+                              ObjectMapper mapper,
                               PlatformTransactionManager transactionManager) {
         this.waypoints = waypoints;
         this.systems = systems;
         this.universe = universe;
+        this.construction = construction;
         this.mapper = mapper;
         this.transaction = new TransactionTemplate(transactionManager);
     }
@@ -61,6 +64,8 @@ public class ObservationService {
             case "scan-systems" -> recordSystems(validSystems(data), receivedAt);
             case "scan-waypoints" -> recordScannedWaypoints(validWaypoints(array(data, "waypoints")), receivedAt);
             case "chart" -> recordChart(validChart(data), receivedAt);
+            case "construction-supply" -> recordSupply(
+                    ConstructionService.parse(data.path("construction")), receivedAt);
             default -> throw bad("unknown kind: " + kind);
         }
     }
@@ -101,6 +106,14 @@ public class ObservationService {
                 return;
             }
             waypoints.upsert(entity(waypoint, waypoint));
+        });
+    }
+
+    private void recordSupply(ConstructionService.Site site, Instant receivedAt) {
+        transaction.executeWithoutResult(status -> {
+            if (!beforeReset(receivedAt)) {
+                construction.handOver(site, receivedAt);
+            }
         });
     }
 
@@ -218,7 +231,7 @@ public class ObservationService {
         }
     }
 
-    private static JsonNode array(JsonNode data, String field) {
+    static JsonNode array(JsonNode data, String field) {
         JsonNode node = data.path(field);
         if (!node.isArray()) {
             throw bad(field + " must be an array");
@@ -226,7 +239,7 @@ public class ObservationService {
         return node;
     }
 
-    private static List<JsonNode> elements(JsonNode array) {
+    static List<JsonNode> elements(JsonNode array) {
         if (array.size() > MAX_ELEMENTS) {
             throw bad("more than " + MAX_ELEMENTS + " elements");
         }
@@ -235,7 +248,7 @@ public class ObservationService {
         return list;
     }
 
-    private static String text(JsonNode node, String field) {
+    static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
         if (!value.isTextual() || value.asText().isBlank()) {
             throw bad(field + " must be a non-empty string");
@@ -243,7 +256,7 @@ public class ObservationService {
         return value.asText();
     }
 
-    private static void integer(JsonNode node, String field) {
+    static void integer(JsonNode node, String field) {
         JsonNode value = node.path(field);
         if (!value.isIntegralNumber() || !value.canConvertToInt()) {
             throw bad(field + " must be an integer");

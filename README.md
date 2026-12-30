@@ -31,7 +31,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints")]
+    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints, construction_sites")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -198,9 +198,9 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 
 | Route | Declaration | No `Authorization` header | Bearer token presented |
 |-------|-------------|---------------------------|------------------------|
-| `GET /api/navigation/v1/…` (the 4 live-capable reads) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
+| `GET /api/navigation/v1/…` (the 4 live-capable reads; the construction read is store only) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
-| `POST /api/navigation/v1/…/refresh` (4 refreshes) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/…/refresh` (4 refreshes, plus the construction refresh) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
 | `POST /api/navigation/v1/universe/observations` | `@RequireScope("fleet:control")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
@@ -349,7 +349,9 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/waypoints/refresh` | Re-walk the system.                     |
 | `GET`  | `/api/navigation/v1/systems`                           | Every known system, from the local store only: never calls SpaceTraders. `x`, `y`, `type` null = "not read yet"; `connections: []` = no gate, or a gate not read yet (a gate is read on a first walk, on an explicit refresh and on the operator's gate re-read). `gate` = the system's jump gate waypoint symbol (the value a jump takes), null = not stored. |
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `universe:refresh`. Re-reads the system's stored jump gate (meta#351): at most 2 game calls (the gate waypoint, then the gate when charted and finished), 1 when it is uncharted or under construction, 0 when no gate is stored. Never walks the system, never reads a system record. Body `{outcome: READ\|UNCHARTED\|UNDER_CONSTRUCTION\|NO_GATE\|UNREADABLE, gate}`; `409` when the universe was reset during the read. See [What a first walk costs](#what-a-first-walk-costs-the-known-systems-list). |
-| `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan or chart call answered (body `{kind: scan-systems\|scan-waypoints\|chart, data, receivedAt}`, answer 204); see [Observations](#observations). |
+| `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan, chart or construction supply call answered (body `{kind: scan-systems\|scan-waypoints\|chart\|construction-supply, data, receivedAt}`, answer 204); see [Observations](#observations). |
+| `GET`  | `/api/navigation/v1/waypoints/{symbol}/construction`   | The stored construction site; see [Construction sites](#construction-sites). |
+| `POST` | `/api/navigation/v1/waypoints/{symbol}/construction/refresh` | `universe:refresh`. One game call. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
@@ -357,7 +359,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 
 ### Observations
 
-fleet-service hands over what a ship's scan or chart answered, right after its own game call, with the operator's token (`fleet:control`). This service makes no game call for it and never writes `system_fetches`, so a system still gets its first walk. One short write transaction, after every check passed; any bad element (symbol, system match, integer position, more than 1000 elements, a body over 1 MiB) rejects the whole answer with `400` (`413` for size).
+fleet-service hands over what a ship's scan, chart or construction supply ([Construction sites](#construction-sites)) answered, right after its own game call, with the operator's token (`fleet:control`). This service makes no game call for it and never writes `system_fetches`, so a system still gets its first walk. One short write transaction, after every check passed; any bad element (symbol, system match, integer position, more than 1000 elements, a body over 1 MiB) rejects the whole answer with `400` (`413` for size).
 
 - `scan-systems`: adds each system not yet stored; a stored system is kept.
 - `scan-waypoints`: overlays a waypoint that is already stored (type, position, orbitals, traits, and chart or faction when the scan carries them); modifiers, orbits and construction state stay. An absent waypoint is not inserted. A stored `UNCHARTED` trait stays when the scan carries no `chart`.
@@ -366,7 +368,7 @@ fleet-service hands over what a ship's scan or chart answered, right after its o
 
 Charting a jump gate does not fill its connections; only a gate read does (meta#351).
 
-Every `GET` above accepts `?forceRefresh=true`. It fetches live like the matching
+Every live-capable `GET` above (not the construction site or the system list) accepts `?forceRefresh=true`. It fetches live like the matching
 `POST …/refresh`, but it is a `GET`: any verified session may use it, and an anonymous
 caller gets `401`. The `universe:refresh` scope guards only the `POST` routes.
 
@@ -390,6 +392,19 @@ Single resources return the raw SpaceTraders object. System listings wrap it:
 ```
 
 `total` is the number of waypoints in this response, not SpaceTraders' page count.
+
+### Construction sites
+
+`GET .../construction` answers from the store alone, for everyone:
+`{symbol, site: null | {isComplete, readAt, materials: [{tradeSymbol, required, fulfilled}]}}`.
+`site: null` means "not stored"; it never calls the game. Two things write a site: a supply's
+answer handed over to `/universe/observations` (kind `construction-supply`, only
+`data.construction` is read, no game call; dropped when the stored site is already further, since
+two answers can cross) and the refresh (one game call, shared by concurrent clicks, may lower a
+number; 409 without a call when the stored waypoint is not under construction). A system walk reads
+no sites. A complete site sets the stored waypoint's `isUnderConstruction` to `false`, and a later
+walk cannot set it back; the jump list still needs the gate re-read. The other way round, a
+waypoint stored as finished makes its site read as complete.
 
 ### Errors
 
@@ -453,7 +468,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **A game reset empties the store, with a lag (meta#309).** The service reads auth-service's public
   `/auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`, which must end in `/introspect`) at startup and
   every 60 s, with a 2 s timeout, and compares its `resetDate` with the one in `universe_state`. A newer date
-  drops waypoints, markets, shipyards, systems, system walks, gate connections and gate waypoints in one transaction, and
+  drops waypoints, markets, shipyards, construction sites, systems, system walks, gate connections and gate waypoints in one transaction, and
   logs one `Universe reset seen` line; the next walk refills them from the game, so the refill costs the usual
   first-walk calls again (nothing else is spent: the check never calls the game). Limits: detection lags
   auth-service's own (up to 1 h near a predicted reset, up to 24 h otherwise); the date moves only after

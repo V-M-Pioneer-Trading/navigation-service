@@ -2,6 +2,8 @@ package de.vnm.navigation.config;
 
 import io.swagger.v3.oas.models.OpenAPI;
 import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.models.media.ObjectSchema;
+import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.tags.Tag;
 import org.springdoc.core.customizers.OpenApiCustomizer;
@@ -50,6 +52,25 @@ public class OpenApiConfig {
             List<Tag> tags = openApi.getTags();
             if (tags != null) {
                 tags.sort(Comparator.comparing(Tag::getName));
+            }
+        };
+    }
+
+    /**
+     * A site nobody read is {@code "site": null} on the wire. springdoc writes a bare {@code $ref}, and OpenAPI 3.0 ignores
+     * {@code nullable} beside one, so the property becomes a nullable object wrapping the reference.
+     */
+    @Bean
+    public OpenApiCustomizer nullableConstructionSite() {
+        return openApi -> {
+            if (openApi.getComponents() == null || openApi.getComponents().getSchemas() == null) {
+                return;
+            }
+            Schema<?> response = openApi.getComponents().getSchemas().get("ConstructionSiteResponse");
+            if (response != null) {
+                Schema<?> site = new ObjectSchema().nullable(true);
+                site.addAllOfItem(new Schema<>().$ref("#/components/schemas/ConstructionSite"));
+                response.getProperties().put("site", site);
             }
         };
     }

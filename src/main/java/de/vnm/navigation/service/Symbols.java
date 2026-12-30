@@ -39,6 +39,12 @@ public final class Symbols {
         return systemSymbol;
     }
 
+    /** @throws IllegalArgumentException if the trade symbol is blank or malformed */
+    public static String requireGood(String tradeSymbol) {
+        requireWellFormed(tradeSymbol, "trade");
+        return tradeSymbol;
+    }
+
     private static void requireWellFormed(String symbol, String kind) {
         if (symbol == null || symbol.isBlank() || ILLEGAL.matcher(symbol).find()) {
             throw new IllegalArgumentException("Invalid " + kind + " symbol: " + symbol);

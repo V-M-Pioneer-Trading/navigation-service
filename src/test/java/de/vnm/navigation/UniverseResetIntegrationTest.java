@@ -88,7 +88,7 @@ class UniverseResetIntegrationTest {
     @BeforeEach
     void emptyEverything() {
         for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems",
-                "system_connections", "universe_state")) {
+                "system_connections", "construction_sites", "universe_state")) {
             jdbc.execute("DELETE FROM " + table);
         }
         statusCode = 200;
@@ -111,7 +111,8 @@ class UniverseResetIntegrationTest {
         watcher.poll();
 
         assertThat(systems.findAllKnown()).isEmpty();
-        for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints")) {
+        for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints",
+                "construction_sites")) {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class)).as(table).isZero();
         }
     }
@@ -268,6 +269,8 @@ class UniverseResetIntegrationTest {
         jdbc.update("INSERT INTO markets (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-A1', ?, '{}', ?)",
                 SYSTEM, Instant.now().toString());
         jdbc.update("INSERT INTO shipyards (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-A1', ?, '{}', ?)",
+                SYSTEM, Instant.now().toString());
+        jdbc.update("INSERT INTO construction_sites (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-I1', ?, '{}', ?)",
                 SYSTEM, Instant.now().toString());
         jdbc.update("INSERT INTO system_connections (system_symbol, connected_symbol) VALUES (?, 'X1-ZZ99')", SYSTEM);
         jdbc.update("INSERT OR REPLACE INTO gate_waypoints (system_symbol, waypoint_symbol) VALUES ('X1-ZZ99', 'X1-ZZ99-G1')");

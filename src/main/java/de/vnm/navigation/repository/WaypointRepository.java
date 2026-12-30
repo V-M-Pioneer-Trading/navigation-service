@@ -40,7 +40,15 @@ public class WaypointRepository {
     public void upsert(WaypointEntity entity) {
         String sql = """
                 INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at)
-                VALUES (:symbol, :systemSymbol, :type, :x, :y, :rawJson, :fetchedAt)
+                VALUES (:symbol, :systemSymbol, :type, :x, :y,
+                    -- a waypoint whose stored site is complete is never stored as under construction,
+                    -- also when a walk that read it before the last delivery commits afterwards
+                    CASE WHEN json_extract(:rawJson, '$.isUnderConstruction') = 1 AND EXISTS (
+                            SELECT 1 FROM construction_sites
+                            WHERE symbol = :symbol AND json_extract(raw_json, '$.isComplete') = 1)
+                        THEN json_set(:rawJson, '$.isUnderConstruction', json('false'))
+                        ELSE :rawJson END,
+                    :fetchedAt)
                 ON CONFLICT(symbol) DO UPDATE SET
                     system_symbol = excluded.system_symbol,
                     type          = excluded.type,
@@ -50,6 +58,14 @@ public class WaypointRepository {
                     fetched_at    = excluded.fetched_at
                 """;
         jdbc.update(sql, toParams(entity));
+    }
+
+    /** Marks a stored waypoint as no longer under construction; nothing else changes, nothing is inserted. */
+    public void endConstruction(String symbol) {
+        jdbc.update("""
+                UPDATE waypoints SET raw_json = json_set(raw_json, '$.isUnderConstruction', json('false'))
+                WHERE symbol = :symbol AND json_extract(raw_json, '$.isUnderConstruction') = 1
+                """, new MapSqlParameterSource("symbol", symbol));
     }
 
     /** Delete all waypoints for a system (used before a full system refresh). */

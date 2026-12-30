@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
 import de.vnm.navigation.introspection.TestCenter;
+import de.vnm.navigation.service.ConstructionService;
 import de.vnm.navigation.service.GateOutcome;
 import de.vnm.navigation.service.GateRereadResult;
 import de.vnm.navigation.service.ObservationService;
@@ -45,7 +46,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * {@code IntrospectionConformanceTest}; this class pins what only this service decides —
  * which route declares what, and what reaches the controller.
  */
-@WebMvcTest({WaypointController.class, SystemController.class, ObservationController.class})
+@WebMvcTest({WaypointController.class, SystemController.class, ObservationController.class,
+        ConstructionController.class})
 @Import(GlobalExceptionHandler.class)
 class RouteAuthorizationTest {
 
@@ -60,6 +62,7 @@ class RouteAuthorizationTest {
     @MockitoBean WaypointService waypointService;
     @MockitoBean SystemService systemService;
     @MockitoBean ObservationService observationService;
+    @MockitoBean ConstructionService constructionService;
 
     private static final String SYMBOL = "X1-FQ86-B29";
     private static final String READ = "/api/navigation/v1/waypoints/" + SYMBOL;
@@ -249,6 +252,36 @@ class RouteAuthorizationTest {
                .andExpect(content().json("{\"outcome\":\"READ\",\"gate\":\"X1-FQ86-I1\"}"));
 
         verify(waypointService).rereadGate("X1-FQ86", TestCenter.OPERATOR, TestCenter.OPERATOR_BEARER);
+    }
+
+    // ── the construction site (meta#520): public read, universe:refresh for the re-read ─────
+
+    private static final String SITE = READ + "/construction";
+    private static final String SITE_REFRESH = SITE + "/refresh";
+
+    @Test
+    void constructionRead_isPublicAndNeverAsksTheCenterForAVisitor() throws Exception {
+        mockMvc.perform(get(SITE)).andExpect(status().isOk());
+
+        verify(constructionService).read(SYMBOL);
+        assertThat(TestCenter.center().calls()).isZero();
+    }
+
+    @Test
+    void constructionRefresh_withoutAHeader_is401_andWithFleetControlOnly_is403() throws Exception {
+        expectRejection(mockMvc.perform(post(SITE_REFRESH)), 401, "a bearer token is required");
+        expectRejection(mockMvc.perform(post(SITE_REFRESH).header("Authorization", TestCenter.FLEET_CONTROL_BEARER)),
+                403, "this action requires a scope this session does not carry");
+
+        verifyNoInteractions(constructionService);
+    }
+
+    @Test
+    void constructionRefresh_withTheScope_reachesTheServiceWithTheHeaderAsSent() throws Exception {
+        mockMvc.perform(post(SITE_REFRESH).header("Authorization", TestCenter.OPERATOR_BEARER))
+               .andExpect(status().isOk());
+
+        verify(constructionService).refresh(SYMBOL, TestCenter.OPERATOR, TestCenter.OPERATOR_BEARER);
     }
 
     // ── the observations route: fleet:control, not universe:refresh ──────────────────────
