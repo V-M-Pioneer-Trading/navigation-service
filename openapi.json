@@ -829,12 +829,19 @@
       },
       "ConstructionSiteResponse": {
         "required": [
+          "site",
           "symbol"
         ],
         "type": "object",
         "properties": {
           "site": {
-            "$ref": "#/components/schemas/ConstructionSite"
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ConstructionSite"
+              }
+            ],
+            "nullable": true
           },
           "symbol": {
             "type": "string"
