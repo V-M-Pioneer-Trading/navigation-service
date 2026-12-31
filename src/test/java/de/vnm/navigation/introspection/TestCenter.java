@@ -39,6 +39,11 @@ public final class TestCenter {
     public static final String MACHINE_BEARER = "Bearer machine.universe-refresh";
     public static final Session MACHINE = new Session("mch_2TestMachine", "machine", List.of("universe:refresh"));
 
+    /** A machine carrying only {@code fleet:control}, as automation-service's token does (meta#589). */
+    public static final String MACHINE_FLEET_CONTROL_BEARER = "Bearer machine.fleet-control";
+    public static final Session MACHINE_FLEET_CONTROLLER =
+            new Session("mch_2TestMachine", "machine", List.of("fleet:control"));
+
     /** Any token the center does not know is inactive; this one says so in its name. */
     public static final String INACTIVE_BEARER = "Bearer expired.token";
 
@@ -51,7 +56,8 @@ public final class TestCenter {
             "operator.universe-refresh", ACTIVE.formatted("user_2TestOperator", "\"scope\":\"universe:refresh\",", "operator"),
             "operator.fleet-control", ACTIVE.formatted("user_2TestOperator", "\"scope\":\"fleet:control\",", "operator"),
             "operator.no-scopes", ACTIVE.formatted("user_2TestScopeless", "", "operator"),
-            "machine.universe-refresh", ACTIVE.formatted("mch_2TestMachine", "\"scope\":\"universe:refresh\",", "machine"));
+            "machine.universe-refresh", ACTIVE.formatted("mch_2TestMachine", "\"scope\":\"universe:refresh\",", "machine"),
+            "machine.fleet-control", ACTIVE.formatted("mch_2TestMachine", "\"scope\":\"fleet:control\",", "machine"));
 
     private static StubCenter center;
 

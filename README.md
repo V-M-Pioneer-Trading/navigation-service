@@ -13,7 +13,7 @@ Two consequences follow from that, and they explain most of the design:
 
 - **Reads are public.** A cache hit needs no identity at all, so anything in the fleet can
   read a known waypoint anonymously. Only a *live fetch* needs a signed-in caller, and only
-  an explicit *refresh* needs the `universe:refresh` scope.
+  an explicit *refresh* needs the `universe:refresh` scope (the construction refresh also takes `fleet:control`).
 - **Nothing expires by default.** Waypoints and shipyards are kept until a caller
   explicitly asks for a refresh. Market prices are not here: market-service owns them.
 
@@ -198,7 +198,8 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 |-------|-------------|---------------------------|------------------------|
 | `GET /api/navigation/v1/…` (the 3 live-capable reads; the construction read is store only) | `@AllowPublic` | visitor; the stored row whatever its age, a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
-| `POST /api/navigation/v1/…/refresh` (3 refreshes, plus the construction refresh) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/…/refresh` (3 refreshes) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/waypoints/{symbol}/construction/refresh` | `@RequireScope({"universe:refresh", "fleet:control"})` | `401` | auth-service asked; `403` with neither scope |
 | `POST /api/navigation/v1/universe/observations` | `@RequireScope("fleet:control")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
 | `GET /api-docs`, Swagger UI | ignore credentials (springdoc's own handlers) | answers | header never read |
@@ -211,12 +212,12 @@ The rules, in the order they are applied:
 | No `Authorization`, public read | — proceeds as a visitor | | no |
 | No `Authorization`, or anything but exactly `Bearer <token>`, on a refresh | `401` | `a bearer token is required` | no |
 | auth-service says `active: false` | `401` | `invalid or expired session` | yes |
-| Active, but without `universe:refresh` on a refresh | `403` | `this action requires a scope this session does not carry` | yes |
+| Active, but without a scope the refresh takes | `403` | `this action requires a scope this session does not carry` | yes |
 | auth-service unreachable, slower than 1 s, non-2xx, unreadable, or rejecting our secret | `503` | `the authentication service could not process this request` | yes, once |
 
 A presented token that does not verify is `401` on every route, public reads included — a
 bad credential is never quietly downgraded to anonymous. `fleet:control` does not imply
-`universe:refresh` (decision 20), and the `403` names no scope. `Bearer abc def`,
+`universe:refresh` (decision 20); only the construction refresh takes either (meta#589). The `403` names no scope. `Bearer abc def`,
 `Bearer `, a non-Bearer scheme, a header holding any non-ASCII character, and more than
 one `Authorization` line (whatever the lines hold, an empty one included) are all *no
 credential*: a visitor on a read, `401` on a refresh, and auth-service is not asked.
@@ -348,7 +349,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `universe:refresh`. Re-reads the system's stored jump gate (meta#351): at most 2 game calls (the gate waypoint, then the gate when charted and finished), 1 when it is uncharted or under construction, 0 when no gate is stored. Never walks the system, never reads a system record. Body `{outcome: READ\|UNCHARTED\|UNDER_CONSTRUCTION\|NO_GATE\|UNREADABLE, gate}`; `409` when the universe was reset during the read. See [What a first walk costs](#what-a-first-walk-costs-the-known-systems-list). |
 | `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan, chart or construction supply call answered (body `{kind: scan-systems\|scan-waypoints\|chart\|construction-supply, data, receivedAt}`, answer 204); see [Observations](#observations). |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/construction`   | The stored construction site; see [Construction sites](#construction-sites). |
-| `POST` | `/api/navigation/v1/waypoints/{symbol}/construction/refresh` | `universe:refresh`. One game call. |
+| `POST` | `/api/navigation/v1/waypoints/{symbol}/construction/refresh` | `universe:refresh` or `fleet:control` (meta#589: automation-service re-reads the site it has ships on). One game call. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |
 
@@ -370,7 +371,7 @@ Charting a jump gate does not fill its connections; only a gate read does (meta#
 
 Every live-capable `GET` above (not the construction site or the system list) accepts `?forceRefresh=true`. It fetches live like the matching
 `POST …/refresh`, but it is a `GET`: any verified session may use it, and an anonymous
-caller gets `401`. The `universe:refresh` scope guards only the `POST` routes.
+caller gets `401`. Scopes guard only the `POST` routes.
 
 ```bash
 # Cached read, no credential needed
@@ -416,7 +417,7 @@ envelope and `application/json` (see [Authentication](#authentication)).
 |--------|-----------------------------------------------------------------------------------|
 | `400`  | Malformed waypoint or system symbol.                                              |
 | `401`  | Invalid session anywhere; no session on a refresh (both the auth envelope); or an anonymous read with no stored row (problem details). |
-| `403`  | A verified session without `universe:refresh` on a refresh route (auth envelope). |
+| `403`  | A verified session without a scope the refresh route takes (auth envelope). |
 | `503 the authentication service could not process this request` | A bearer token was presented and auth-service could not be asked (auth envelope). Distinct from st-gateway's relayed `503` below. |
 | `4xx`/`5xx` from st-gateway | Relayed unchanged, with the gateway's own message and its `Retry-After` / `X-RateLimit-*` headers. That includes `404` for a waypoint that does not exist, `429` when the shared rate budget is spent, and `503 SpaceTraders credential not configured` when auth-service holds no agent token. |
 | `504`  | st-gateway did not answer at all — unreachable, DNS failure, or no answer within the 300 s read timeout (per request; st-gateway's own retry ceiling is 5 × 30 s, plus an allowance for queue wait). |
