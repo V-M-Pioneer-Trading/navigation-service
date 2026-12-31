@@ -12,7 +12,7 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * While the store is not ready (not reached yet, or the one-off copy is running, meta#576) every
+ * While the store is not ready (not reached yet) every
  * API route answers 503, after the credential check and before the handler: a handler run against
  * a half-filled store would spend a game request on data that is about to be there.
  */

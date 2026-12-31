@@ -9,6 +9,8 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -24,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import static de.vnm.navigation.SqliteCopyStartupTest.get;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** MongoDB not there: the service starts and stays up, requests fail in time, health says so (meta#576). */
@@ -33,11 +34,16 @@ class StoreUnreachableTest {
     private static final String DOWN = "{\"status\":\"ok\",\"store\":\"down\"}";
 
     @Test
-    void downAtStart_theServiceStartsAndRefusesInTime() {
+    void downAtStart_theServiceStartsAndRefusesInTime() throws Exception {
         try (ConfigurableApplicationContext application = application(TestEnvironment.unreachableUri())) {
             assertThat(get(application, "/health").body()).isEqualTo(DOWN);
             assertThat(get(application, "/api/navigation/health").body()).isEqualTo(DOWN);
             assertRefusedInTime(application);
+            // A browser must still be let in to see the 503.
+            assertThat(HttpClient.newHttpClient().send(HttpRequest.newBuilder(uri(application, "/api/navigation/v1/systems"))
+                    .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                    .header("Origin", "http://localhost:3000").header("Access-Control-Request-Method", "GET").build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode()).as("preflight").isEqualTo(200);
         }
     }
 
@@ -115,6 +121,21 @@ class StoreUnreachableTest {
                 HttpResponse.BodyHandlers.ofString());
     }
 
+    private static URI uri(ConfigurableApplicationContext application, String path) {
+        return URI.create("http://127.0.0.1:" + application.getEnvironment().getProperty("local.server.port") + path);
+    }
+
+    private static HttpResponse<String> get(ConfigurableApplicationContext application, String path) {
+        try {
+            return HttpClient.newHttpClient().send(HttpRequest.newBuilder(uri(application, path)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static void assertRefusedInTime(ConfigurableApplicationContext application) {
         Instant before = Instant.now();
         HttpResponse<String> response = get(application, "/api/navigation/v1/waypoints/X1-AA11-A1");
@@ -129,7 +150,6 @@ class StoreUnreachableTest {
                 "--server.port=0",
                 "--MONGODB_SRV_HOST=",
                 "--MONGODB_URI=" + mongoUri,
-                "--navigation.sqlite-path=",
                 "--AUTH_INTROSPECTION_URL=" + TestCenter.center().url(),
                 "--AUTH_INTROSPECTION_SECRET=" + TestCenter.SECRET), Stream.of(more)).toArray(String[]::new));
     }

@@ -40,11 +40,9 @@ RUN gradle --no-daemon --offline bootJar
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
-ENV SQLITE_DB_PATH=/data/nav.db
 ENV SPRING_PROFILES_ACTIVE=prod
 
 EXPOSE 8080
-VOLUME ["/data"]
 
 COPY --from=build /app/build/libs/*.jar app.jar
 

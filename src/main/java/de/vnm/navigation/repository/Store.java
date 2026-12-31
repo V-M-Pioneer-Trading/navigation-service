@@ -33,8 +33,7 @@ import java.util.function.Supplier;
  * <p><b>Reads</b> run beside writes. A read of more than one document that must be of one moment
  * runs through {@link #snapshot}.
  *
- * <p>Until {@link #open} (store reached, one-off copy done) every operation fails, so nothing is
- * written into a store that the copy still expects to find empty.
+ * <p>Until {@link #open} (store reached, collections and indexes there) every operation fails.
  */
 @Component
 public class Store {

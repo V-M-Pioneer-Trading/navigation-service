@@ -46,7 +46,7 @@ public class UniverseResetWatcher {
     @Scheduled(initialDelay = 0, fixedDelay = INTERVAL_MS)
     public void poll() {
         if (!store.ready()) {
-            return;   // nothing may be written before the one-off copy; StoreProbe polls when it is done
+            return;   // StoreProbe polls once the store is open
         }
         try {
             Optional<Instant> observed = status.resetDate();

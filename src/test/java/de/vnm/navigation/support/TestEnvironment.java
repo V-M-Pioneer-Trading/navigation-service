@@ -20,7 +20,7 @@ public final class TestEnvironment {
     private TestEnvironment() {
     }
 
-    /** The suite's shared MongoDB container, and no SQLite file. */
+    /** The suite's shared MongoDB container. */
     public static void store(DynamicPropertyRegistry registry) {
         store(registry, uri(sharedMongo()));
     }

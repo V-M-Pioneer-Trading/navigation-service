@@ -49,7 +49,7 @@ build-script change working on both.
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
 | `repository/Store` | The `navigation` database, the one write lock and the transactions (`write`, `snapshot`); refuses every operation until it is opened | the MongoDB driver |
-| `repository/SqliteCopy` | Collections and indexes, and the one-off copy of the old SQLite file (meta#576; goes with meta#577) | `repository` |
+| `repository/StoreSetup` | Collections and indexes, at every start | the MongoDB driver |
 | `service/StoreProbe` | Opens the store at start (retry every 10 s until reached) and says for health whether it is up | `repository` |
 | `repository/WaypointRepository` | The `waypoints` collection | `model` |
 | `repository/LocationDataRepository` (+ `Shipyard`/`ConstructionSite` subclasses) | The `shipyards` and `construction_sites` collections | `model` |
@@ -161,8 +161,8 @@ Each of these is stated so a violation is visible in a diff:
 `_SECRET`; the MongoDB client connects lazily) → once every singleton exists, `DeclarationAudit` walks every
 `@RequestMapping` handler and refuses to start if one is undeclared (other handler types
 are resolved per request by `Declarations`) → the server listens → `StoreProbe` creates collections and
-indexes, runs the one-off copy (`SqliteCopy`) and opens the store → the first universe reset poll. While the
-store is not open (MongoDB down, copy running or failed) every `/api/navigation/v1` request answers `503`,
+indexes (`StoreSetup`) and opens the store → the first universe reset poll. While the
+store is not open (MongoDB down or not reached yet) every `/api/navigation/v1` request answers `503`,
 health says `"store":"down"`, and the probe tries again every 10 s.
 
 **One request, in order.** Spring matches the handler → CORS (a preflight ends here) →
@@ -230,7 +230,7 @@ Eight levels, deliberately:
 | Real HTTP stub of auth-service | `IntrospectionClientTest` | The introspection wire: body cap, redirects, encoding. `StubCenter` is the JDK's `com.sun.net.httpserver`. |
 | `@WebMvcTest` + real interceptor | `RouteAuthorizationTest`, `AdapterRoutingTest` | This service's declarations on its real routes, and how Spring's routing (HEAD, OPTIONS, preflight, trailing slash, case, parameters) binds them. Against `TestCenter`, a shared `StubCenter` with a table of test tokens. No stub verifier, no signed tokens. |
 | Context runner | `DeclarationAuditTest` | The startup refusal: an undeclared handler, a public mutation, a missing env var. |
-| `@SpringBootTest` + real MongoDB | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ConstructionSiteIntegrationTest` (stored read, hand-over, refresh, finished site; game calls counted), `GateRereadIntegrationTest` (the gate re-read: 2/1/0 calls, concurrent clicks, reset 409), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest`, `SameAnswersAfterCopyTest` (every route answers as the SQLite version did, byte for byte), `SqliteCopyStartupTest`, `StoreUnreachableTest`, `RefreshReaderTest`, `VisitorAccessIntegrationTest` (a visitor reads stored rows at any age, every write in `openapi.json` is a 401, zero game calls) | Queries, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
+| `@SpringBootTest` + real MongoDB | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ConstructionSiteIntegrationTest` (stored read, hand-over, refresh, finished site; game calls counted), `GateRereadIntegrationTest` (the gate re-read: 2/1/0 calls, concurrent clicks, reset 409), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest`, `LeftoverSqliteTest`, `StoreUnreachableTest`, `RefreshReaderTest`, `VisitorAccessIntegrationTest` (a visitor reads stored rows at any age, every write in `openapi.json` is a 401, zero game calls) | Queries, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
 
 Notes that will save time:
 
@@ -269,7 +269,7 @@ st-gateway fixture cases) when this file was last updated.
 ## Extension conventions
 
 - **A new cached resource keyed by waypoint symbol** — shipyard shaped: add the
-  collection to `Store` and `SqliteCopy.prepare` and to the universe drop, a `LocationDataRepository` subclass naming it, a
+  collection to `Store` and `StoreSetup.prepare` and to the universe drop, a `LocationDataRepository` subclass naming it, a
   `CachedResourceService` subclass supplying the upstream call, and a controller.
 - **A new upstream call**: add a method to `SpaceTradersClient` delegating to `fetchOne`,
   with `callerAuthorization` as its last parameter and threaded through from the controller.
@@ -301,7 +301,7 @@ st-gateway fixture cases) when this file was last updated.
   harness learns to honour it — that is the point.
 - **A new config value**: put it in `application.properties` with an env-var default, add
   it to the README table, and validate it where it is injected.
-- **A new collection**: name it in `Store`, create it in `SqliteCopy.prepare`, write through `Store.write`,
+- **A new collection**: name it in `Store`, create it in `StoreSetup.prepare`, write through `Store.write`,
   and add it to the universe drop if a game reset makes it stale.
 - **A bug fix**: one regression test that fails against the pre-fix code, with a comment
   saying what the old behaviour was. Every regression test in this repo follows that shape.

@@ -295,7 +295,6 @@ fetches answer `504`.
 |-----------------------|-------------------------|--------------------------------------------------------|
 | `MONGODB_SRV_HOST`    | —                       | Production: the SRV host of the Atlas cluster. The service signs in as the host's AWS role (no password; never set `AWS_*` variables). Wins over `MONGODB_URI`. |
 | `MONGODB_URI`         | `mongodb://localhost:27017` | Local and tests. |
-| `SQLITE_DB_PATH`      | `./data/navigation.db`  | The file of the SQLite version, read once by the copy below and never written or deleted. |
 | `SERVER_PORT`         | `8080`                  | HTTP port.                                              |
 | `ST_GATEWAY_URL`      | `http://localhost:3002` | st-gateway base URL; `/proxy` is appended.              |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed on `/api/**`.   |
@@ -330,23 +329,15 @@ locally instead of pulling.
 docker run -d --name navigation-service --restart unless-stopped \
   -p 8080:8080 \
   -e MONGODB_URI="$MONGODB_URI" \
-  -e SQLITE_DB_PATH=/data/nav.db \
   -e ST_GATEWAY_URL=http://st-gateway:3002 \
   -e SPRING_PROFILES_ACTIVE=prod \
   -e AUTH_INTROSPECTION_URL=http://auth-service:3005/auth/v1/introspect \
   -e AUTH_INTROSPECTION_SECRET="$AUTH_INTROSPECTION_SECRET" \
-  -v nav-data:/data \
   ghcr.io/v-m-pioneer-trading/navigation-service:latest
 ```
 
-### The one-off copy from SQLite
-
-At start, when the store is empty, was never copied into and the `SQLITE_DB_PATH` file exists, the service
-copies it: one transaction, so a copy that breaks off leaves nothing and is tried again. It makes no game
-request and leaves the file as it was. Requests answer `503` while it runs. It logs one line,
-`Universe data copied from SQLite in N ms: waypoints sqlite=a mongodb=a, ...` (also shipyards,
-constructionSites, systems, walkedSystems, connections, gateWaypoints); unequal counts copy nothing. Later
-starts log `already copied`. Market rows in the file are not copied: market-service owns markets.
+The container keeps nothing on disk. A `SQLITE_DB_PATH` setting or a `nav.db` file left over from the
+SQLite version (before meta#576) is ignored.
 
 ---
 
@@ -357,7 +348,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 
 | Method | Path                                                  | Description                                    |
 |--------|-------------------------------------------------------|------------------------------------------------|
-| `GET`  | `/health`, `/api/navigation/health`                    | Liveness. Unversioned; never reads a credential and never asks auth-service, so it stays up when auth-service is down. Answers `200` `{"status":"ok","store":"up"}`, or `"store":"down"` while MongoDB is not reached or the one-off copy has not finished. |
+| `GET`  | `/health`, `/api/navigation/health`                    | Liveness. Unversioned; never reads a credential and never asks auth-service, so it stays up when auth-service is down. Answers `200` `{"status":"ok","store":"up"}`, or `"store":"down"` while MongoDB is not reached. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}`                | One waypoint.                                  |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/refresh`        | Re-fetch that waypoint.                        |
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |

@@ -35,7 +35,7 @@ out/
 ### VS Code ###
 .vscode/
 ### Local runtime ###
-# SQLite database created by bootRun (SQLITE_DB_PATH default)
+# A database file an older version left behind (meta#577).
 data/
 
 # heinzelwerk task worktrees
