@@ -8,6 +8,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
+import de.vnm.navigation.service.CachedResourceService;
 import de.vnm.navigation.service.ShipyardService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,7 +51,7 @@ class ShipyardControllerTest {
 
     @Test
     void getShipyard_returns200WithData() throws Exception {
-        when(shipyardService.get(SYMBOL, OPERATOR, false, OPERATOR_BEARER)).thenReturn(shipyardJson());
+        when(shipyardService.get(SYMBOL, OPERATOR, false, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(shipyardJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/shipyard", SYMBOL)
                         .header("Authorization", OPERATOR_BEARER))
@@ -60,7 +61,7 @@ class ShipyardControllerTest {
 
     @Test
     void getShipyard_forceRefresh_passedToService() throws Exception {
-        when(shipyardService.get(SYMBOL, OPERATOR, true, OPERATOR_BEARER)).thenReturn(shipyardJson());
+        when(shipyardService.get(SYMBOL, OPERATOR, true, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(shipyardJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/shipyard", SYMBOL)
                         .param("forceRefresh", "true")
@@ -72,7 +73,7 @@ class ShipyardControllerTest {
 
     @Test
     void getShipyard_noToken_stillReachesTheService() throws Exception {
-        when(shipyardService.get(SYMBOL, null, false, null)).thenReturn(shipyardJson());
+        when(shipyardService.get(SYMBOL, null, false, null)).thenReturn(new CachedResourceService.Answer(shipyardJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/shipyard", SYMBOL))
                .andExpect(status().isOk());
@@ -90,7 +91,7 @@ class ShipyardControllerTest {
 
     @Test
     void refreshShipyard_returns200WithUpdatedData() throws Exception {
-        when(shipyardService.refresh(SYMBOL, OPERATOR, OPERATOR_BEARER)).thenReturn(shipyardJson());
+        when(shipyardService.refresh(SYMBOL, OPERATOR, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(shipyardJson(), null));
 
         mockMvc.perform(post("/api/navigation/v1/waypoints/{symbol}/shipyard/refresh", SYMBOL)
                         .header("Authorization", OPERATOR_BEARER))

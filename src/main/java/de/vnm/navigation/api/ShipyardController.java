@@ -9,6 +9,7 @@ import de.vnm.navigation.introspection.web.RequireScope;
 import de.vnm.navigation.service.ShipyardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
 import de.vnm.navigation.api.schema.Shipyard;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -37,6 +38,8 @@ public class ShipyardController {
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Shipyard data",
+                     headers = @Header(name = ReadAt.HEADER, description = ReadAt.DESCRIPTION,
+                                       schema = @Schema(type = "string", format = "date-time")),
                      content = @Content(mediaType = "application/json", schema = @Schema(implementation = Shipyard.class))),
         @ApiResponse(responseCode = "400", description = "Malformed waypoint symbol", content = @Content),
         @ApiResponse(responseCode = "401", description = "Not cached and caller is anonymous, or auth-service says a presented token is not active",
@@ -65,7 +68,7 @@ public class ShipyardController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(shipyardService.get(symbol, session, forceRefresh, callerAuthorization));
+        return ReadAt.ok(shipyardService.get(symbol, session, forceRefresh, callerAuthorization));
     }
 
     @Operation(
@@ -74,6 +77,8 @@ public class ShipyardController {
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Updated shipyard data",
+                     headers = @Header(name = ReadAt.HEADER, description = ReadAt.DESCRIPTION,
+                                       schema = @Schema(type = "string", format = "date-time")),
                      content = @Content(mediaType = "application/json", schema = @Schema(implementation = Shipyard.class))),
         @ApiResponse(responseCode = "400", description = "Malformed waypoint symbol", content = @Content),
         @ApiResponse(responseCode = "401", description = "No bearer token, or auth-service says the presented one is not active", content = @Content),
@@ -99,6 +104,6 @@ public class ShipyardController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(shipyardService.refresh(symbol, session, callerAuthorization));
+        return ReadAt.ok(shipyardService.refresh(symbol, session, callerAuthorization));
     }
 }

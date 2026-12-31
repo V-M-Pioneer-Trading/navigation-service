@@ -33,7 +33,7 @@ public abstract class CachedResourceService {
     private final LocationDataRepository repository;
     private final CachedJson json;
     private final String label;
-    private final SingleFlight<JsonNode> flight = new SingleFlight<>();
+    private final SingleFlight<Answer> flight = new SingleFlight<>();
 
     /** How long a cached row stays servable to a signed-in caller (a visitor is served any stored row); {@code null} means it never expires on its own. */
     private final Duration ttl;
@@ -49,6 +49,12 @@ public abstract class CachedResourceService {
         this.ttl = ttl;
     }
 
+    /**
+     * @param data   the resource, as SpaceTraders sent it
+     * @param readAt when {@code data} was read from the game; {@code null} if the stored time is unreadable
+     */
+    public record Answer(JsonNode data, Instant readAt) {}
+
     /** Fetch this resource for one waypoint from SpaceTraders. */
     protected abstract JsonNode fetchUpstream(String systemSymbol, String waypointSymbol,
                                               String callerAuthorization);
@@ -62,7 +68,7 @@ public abstract class CachedResourceService {
      *                            unchanged to st-gateway so it can assign the interactive
      *                            lane; {@code null} when the caller presented none
      */
-    public JsonNode get(String waypointSymbol, Session session, boolean forceRefresh,
+    public Answer get(String waypointSymbol, Session session, boolean forceRefresh,
                         String callerAuthorization) {
         String systemSymbol = Symbols.systemOf(waypointSymbol);
         String context = label + " " + waypointSymbol;
@@ -71,7 +77,7 @@ public abstract class CachedResourceService {
             Optional<LocationDataEntity> cached = repository.findBySymbol(waypointSymbol);
             if (cached.isPresent() && (isFresh(cached.get()) || servedToVisitor(session))) {
                 log.debug("Cache hit for {}", context);
-                return json.read(cached.get().getRawJson(), context);
+                return stored(cached.get(), context);
             }
         }
 
@@ -82,20 +88,25 @@ public abstract class CachedResourceService {
                 // A flight that finished just before this one was elected has stored the row.
                 Optional<LocationDataEntity> stored = repository.findBySymbol(waypointSymbol);
                 if (stored.isPresent() && isFresh(stored.get())) {
-                    return json.read(stored.get().getRawJson(), context);
+                    return stored(stored.get(), context);
                 }
             }
             log.debug("Cache miss for {} — fetching from SpaceTraders", context);
             JsonNode data = fetchUpstream(systemSymbol, waypointSymbol, callerAuthorization);
+            Instant readAt = Instant.now();
             repository.upsert(new LocationDataEntity(
-                    waypointSymbol, systemSymbol, json.write(data, context), Instant.now().toString()));
-            return data;
+                    waypointSymbol, systemSymbol, json.write(data, context), readAt.toString()));
+            return new Answer(data, readAt);
         });
     }
 
     /** Force-fetch from SpaceTraders and update the cache. */
-    public JsonNode refresh(String waypointSymbol, Session session, String callerAuthorization) {
+    public Answer refresh(String waypointSymbol, Session session, String callerAuthorization) {
         return get(waypointSymbol, session, true, callerAuthorization);
+    }
+
+    private Answer stored(LocationDataEntity row, String context) {
+        return new Answer(json.read(row.getRawJson(), context), CachedJson.fetchedAtOrNull(row.getFetchedAt()));
     }
 
     /**

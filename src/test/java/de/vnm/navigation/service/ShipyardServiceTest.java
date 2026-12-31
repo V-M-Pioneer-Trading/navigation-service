@@ -46,7 +46,7 @@ class ShipyardServiceTest {
     void get_cacheHit_returnsDataWithoutCallingUpstream() {
         when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(shipyardEntity()));
 
-        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);
@@ -93,7 +93,7 @@ class ShipyardServiceTest {
     void get_cacheHit_noTokenAtAll_stillSucceeds() {
         when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(shipyardEntity()));
 
-        JsonNode result = service.get(SYMBOL, null, false, null);
+        JsonNode result = service.get(SYMBOL, null, false, null).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);

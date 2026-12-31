@@ -8,6 +8,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.exception.GlobalExceptionHandler;
+import de.vnm.navigation.service.CachedResourceService;
 import de.vnm.navigation.service.MarketService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,7 +51,7 @@ class MarketControllerTest {
 
     @Test
     void getMarket_returns200WithData() throws Exception {
-        when(marketService.get(SYMBOL, OPERATOR, false, OPERATOR_BEARER)).thenReturn(marketJson());
+        when(marketService.get(SYMBOL, OPERATOR, false, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(marketJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/market", SYMBOL)
                         .header("Authorization", OPERATOR_BEARER))
@@ -60,7 +61,7 @@ class MarketControllerTest {
 
     @Test
     void getMarket_forceRefresh_passedToService() throws Exception {
-        when(marketService.get(SYMBOL, OPERATOR, true, OPERATOR_BEARER)).thenReturn(marketJson());
+        when(marketService.get(SYMBOL, OPERATOR, true, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(marketJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/market", SYMBOL)
                         .param("forceRefresh", "true")
@@ -72,7 +73,7 @@ class MarketControllerTest {
 
     @Test
     void getMarket_noToken_stillReachesTheService() throws Exception {
-        when(marketService.get(SYMBOL, null, false, null)).thenReturn(marketJson());
+        when(marketService.get(SYMBOL, null, false, null)).thenReturn(new CachedResourceService.Answer(marketJson(), null));
 
         mockMvc.perform(get("/api/navigation/v1/waypoints/{symbol}/market", SYMBOL))
                .andExpect(status().isOk());
@@ -90,7 +91,7 @@ class MarketControllerTest {
 
     @Test
     void refreshMarket_returns200WithUpdatedData() throws Exception {
-        when(marketService.refresh(SYMBOL, OPERATOR, OPERATOR_BEARER)).thenReturn(marketJson());
+        when(marketService.refresh(SYMBOL, OPERATOR, OPERATOR_BEARER)).thenReturn(new CachedResourceService.Answer(marketJson(), null));
 
         mockMvc.perform(post("/api/navigation/v1/waypoints/{symbol}/market/refresh", SYMBOL)
                         .header("Authorization", OPERATOR_BEARER))
