@@ -207,7 +207,7 @@ class MarketServiceTest {
 
     private JsonNode upstreamMarket() throws Exception {
         return objectMapper.readTree("""
-                {"symbol":"X1-FQ86-B29","tradeGoods":[]}""");
+                {"symbol":"X1-FQ86-B29","tradeGoods":[{"symbol":"FUEL"}]}""");
     }
 
     private static String secondsAgo(int seconds) {

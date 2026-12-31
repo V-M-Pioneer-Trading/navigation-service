@@ -9,6 +9,7 @@ import de.vnm.navigation.introspection.web.RequireScope;
 import de.vnm.navigation.service.MarketService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
 import de.vnm.navigation.api.schema.Market;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -38,6 +39,8 @@ public class MarketController {
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Market data",
+                     headers = @Header(name = ReadAt.HEADER, description = ReadAt.DESCRIPTION,
+                                       schema = @Schema(type = "string", format = "date-time")),
                      content = @Content(mediaType = "application/json", schema = @Schema(implementation = Market.class))),
         @ApiResponse(responseCode = "400", description = "Malformed waypoint symbol", content = @Content),
         @ApiResponse(responseCode = "401", description = "Not cached and caller is anonymous, or auth-service says a presented token is not active",
@@ -66,7 +69,7 @@ public class MarketController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(marketService.get(symbol, session, forceRefresh, callerAuthorization).data());
+        return ReadAt.ok(marketService.get(symbol, session, forceRefresh, callerAuthorization));
     }
 
     @Operation(
@@ -75,6 +78,8 @@ public class MarketController {
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Updated market data",
+                     headers = @Header(name = ReadAt.HEADER, description = ReadAt.DESCRIPTION,
+                                       schema = @Schema(type = "string", format = "date-time")),
                      content = @Content(mediaType = "application/json", schema = @Schema(implementation = Market.class))),
         @ApiResponse(responseCode = "400", description = "Malformed waypoint symbol", content = @Content),
         @ApiResponse(responseCode = "401", description = "No bearer token, or auth-service says the presented one is not active", content = @Content),
@@ -100,6 +105,6 @@ public class MarketController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(marketService.refresh(symbol, session, callerAuthorization).data());
+        return ReadAt.ok(marketService.refresh(symbol, session, callerAuthorization));
     }
 }

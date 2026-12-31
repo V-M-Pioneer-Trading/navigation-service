@@ -60,6 +60,14 @@ public abstract class CachedResourceService {
                                               String callerAuthorization);
 
     /**
+     * Whether a fetched answer says less than the stored row and must leave it, time included, as it
+     * is. The caller still gets the fetched answer. By default every answer replaces the row.
+     */
+    protected boolean keepsStoredRow(String waypointSymbol, JsonNode fetched) {
+        return false;
+    }
+
+    /**
      * @param waypointSymbol      waypoint the resource belongs to, e.g. {@code X1-FQ86-B29}
      * @param session             the verified caller, or {@code null} for an anonymous,
      *                            cache-only read
@@ -94,8 +102,10 @@ public abstract class CachedResourceService {
             log.debug("Cache miss for {} — fetching from SpaceTraders", context);
             JsonNode data = fetchUpstream(systemSymbol, waypointSymbol, callerAuthorization);
             Instant readAt = Instant.now();
-            repository.upsert(new LocationDataEntity(
-                    waypointSymbol, systemSymbol, json.write(data, context), readAt.toString()));
+            if (!keepsStoredRow(waypointSymbol, data)) {
+                repository.upsert(new LocationDataEntity(
+                        waypointSymbol, systemSymbol, json.write(data, context), readAt.toString()));
+            }
             return new Answer(data, readAt);
         });
     }

@@ -357,8 +357,12 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |
 
-Both shipyard routes answer with `X-Read-At` (meta#518): the instant the body was read from the game, the stored
+The market and shipyard routes answer with `X-Read-At` (meta#518, meta#480): the instant the body was read from the game, the stored
 row's time or now for a live read, for visitors too. It is absent if the stored time is unreadable.
+
+The game sends prices (`tradeGoods`) only while a ship of ours is there. A market answer without them never replaces
+a stored one with them (meta#480): the caller gets the live answer, the row keeps its prices and their time.
+So until a ship reads that market again, each signed-in read after the TTL is a game call.
 
 ### Observations
 

@@ -490,7 +490,17 @@
                 }
               }
             },
-            "description": "Market data"
+            "description": "Market data",
+            "headers": {
+              "X-Read-At": {
+                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
+                "schema": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "style": "simple"
+              }
+            }
           },
           "400": {
             "description": "Malformed waypoint symbol"
@@ -544,7 +554,17 @@
                 }
               }
             },
-            "description": "Updated market data"
+            "description": "Updated market data",
+            "headers": {
+              "X-Read-At": {
+                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
+                "schema": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "style": "simple"
+              }
+            }
           },
           "400": {
             "description": "Malformed waypoint symbol"
