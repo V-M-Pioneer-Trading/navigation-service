@@ -1,5 +1,6 @@
 package de.vnm.navigation.api;
 
+import de.vnm.navigation.support.TestEnvironment;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.introspection.TestCenter;
@@ -14,8 +15,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -45,11 +44,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class OpenApiBodiesTest {
 
-    private static final Path DATABASE = temporaryDatabase();
 
     @DynamicPropertySource
     static void environment(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+        TestEnvironment.store(registry, TestEnvironment.unreachableUri());
         TestCenter.register(registry);
     }
 
@@ -259,17 +257,5 @@ class OpenApiBodiesTest {
         Set<String> values = new HashSet<>();
         array.forEach(v -> values.add(v.asText()));
         return values;
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-bodies");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

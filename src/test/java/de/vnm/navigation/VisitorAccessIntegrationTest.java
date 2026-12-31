@@ -1,5 +1,10 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.model.LocationDataEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -11,7 +16,6 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -22,8 +26,6 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,14 +38,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * What a signed-out visitor can and cannot do (meta#199), on the whole application and a real
- * SQLite file, with a mock st-gateway client that no test here may touch: a visitor reads what
+ * MongoDB, with a mock st-gateway client that no test here may touch: a visitor reads what
  * this service stores, whatever its age, and nothing a visitor does reaches the game.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 class VisitorAccessIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String SYSTEM = "X1-FQ86";
     private static final String SYMBOL = "X1-FQ86-B29";
     private static final String BASE = "/api/navigation/v1";
@@ -51,7 +52,7 @@ class VisitorAccessIntegrationTest {
 
     @DynamicPropertySource
     static void environment(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -59,14 +60,13 @@ class VisitorAccessIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
+    @Autowired de.vnm.navigation.repository.ShipyardRepository shipyards;
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "shipyards", "system_fetches", "systems",
-                "system_connections")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
         TestCenter.center().resetCalls();
     }
 
@@ -85,7 +85,7 @@ class VisitorAccessIntegrationTest {
     @Test
     void aWalkedSystemsWaypoints_areServedToAVisitor() throws Exception {
         storeWaypoint(SYMBOL);
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES (?, ?)", SYSTEM, Instant.now().toString());
+        TestStore.walkedAt(store, SYSTEM, Instant.now().toString());
 
         mvc.perform(MockMvcRequestBuilders.get(BASE + "/systems/" + SYSTEM + "/waypoints"))
            .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1));
@@ -107,7 +107,7 @@ class VisitorAccessIntegrationTest {
 
     @Test
     void aShipyardRow_isServedToAVisitor() throws Exception {
-        storeLocation("shipyards", Instant.now().minusSeconds(3600));
+        storeShipyard(Instant.now().minusSeconds(3600));
 
         mvc.perform(MockMvcRequestBuilders.get(BASE + "/waypoints/" + SYMBOL + "/shipyard")).andExpect(status().isOk());
 
@@ -135,8 +135,8 @@ class VisitorAccessIntegrationTest {
     @Test
     void forceRefreshByAVisitor_is401_withNoGameCall() throws Exception {
         storeWaypoint(SYMBOL);
-        storeLocation("shipyards", Instant.now());
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES (?, ?)", SYSTEM, Instant.now().toString());
+        storeShipyard(Instant.now());
+        TestStore.walkedAt(store, SYSTEM, Instant.now().toString());
 
         for (String path : List.of("/waypoints/" + SYMBOL, "/systems/" + SYSTEM + "/waypoints",
                 "/waypoints/" + SYMBOL + "/shipyard")) {
@@ -195,25 +195,11 @@ class VisitorAccessIntegrationTest {
     }
 
     private void storeWaypoint(String symbol) {
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) VALUES (?,?,?,?,?,?,?)",
-                symbol, SYSTEM, "ASTEROID", 1, 2,
-                "{\"symbol\":\"" + symbol + "\",\"type\":\"ASTEROID\",\"x\":1,\"y\":2}", Instant.now().toString());
+        waypointRepository.upsert(new WaypointEntity(symbol, SYSTEM, "ASTEROID", 1, 2,
+                "{\"symbol\":\"" + symbol + "\",\"type\":\"ASTEROID\",\"x\":1,\"y\":2}", Instant.now().toString()));
     }
 
-    private void storeLocation(String table, Instant fetchedAt) {
-        jdbc.update("INSERT INTO " + table + " (symbol, system_symbol, raw_json, fetched_at) VALUES (?,?,?,?)",
-                SYMBOL, SYSTEM, "{\"symbol\":\"" + SYMBOL + "\"}", fetchedAt.toString());
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-visitors");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    private void storeShipyard(Instant fetchedAt) {
+        shipyards.upsert(new LocationDataEntity(SYMBOL, SYSTEM, "{\"symbol\":\"" + SYMBOL + "\"}", fetchedAt.toString()));
     }
 }

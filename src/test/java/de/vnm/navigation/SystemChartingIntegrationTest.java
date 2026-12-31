@@ -1,5 +1,9 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -11,9 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -24,8 +26,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -50,12 +50,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class SystemChartingIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String AUTH = TestCenter.OPERATOR_BEARER;
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -64,13 +63,12 @@ class SystemChartingIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections", "gate_waypoints")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
     }
 
     // ── a, b: the typical first arrival, then nothing ─────────────────────────────────────
@@ -149,7 +147,7 @@ class SystemChartingIntegrationTest {
         verify(client, times(11)).fetchSystem(any(), any());   // own record + exactly 10 far ends
         JsonNode body = list();
         assertThat(entry(body, "X1-HQ11").path("connections")).hasSize(15);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections", Integer.class)).isEqualTo(15);
+        assertThat(TestStore.connectionRows(store).size()).isEqualTo(15);
         long unread = streamOf(body.path("data")).filter(e -> e.path("x").isNull()).count();
         assertThat(unread).isEqualTo(5);
 
@@ -194,7 +192,7 @@ class SystemChartingIntegrationTest {
 
             assertThat(entry(list(), "X1-AA11").toString()).as(failure).isEqualTo(
                     "{\"symbol\":\"X1-AA11\",\"x\":null,\"y\":null,\"type\":null,\"charted\":true,\"connections\":[],\"gate\":\"X1-AA11-I1\"}");
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM systems", Integer.class)).as(failure).isZero();
+            assertThat(TestStore.records(store)).as(failure).isZero();
             verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
             verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
             verifyNoMoreInteractions(client);
@@ -221,7 +219,7 @@ class SystemChartingIntegrationTest {
             assertThat(e.path("charted").asBoolean()).as(failure.toString()).isTrue();
             assertThat(e.path("x").asInt()).isEqualTo(1);   // the record WAS read and is stored
             assertThat(e.path("connections")).isEmpty();
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections", Integer.class)).isZero();
+            assertThat(TestStore.connectionRows(store).size()).isZero();
             verify(client, times(1)).fetchSystem("X1-AA11", AUTH);   // only its own record, no far end
             verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
             verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
@@ -314,16 +312,15 @@ class SystemChartingIntegrationTest {
     private String seedChartedSystem() throws Exception {
         systemRepository.upsertSystem("X1-AA11", "RED_STAR", 1, 1);
         systemRepository.upsertSystem("X1-F100", "NEBULA", 5, 5);
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-AA11', '2026-01-01T00:00:00Z')");
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
-                + "VALUES ('X1-AA11-OLD', 'X1-AA11', 'PLANET', 1, 2, '{\"symbol\":\"X1-AA11-OLD\"}', '2026-01-01T00:00:00Z')");
+        TestStore.walkedAt(store, "X1-AA11", "2026-01-01T00:00:00Z");
+        waypointRepository.upsert(new WaypointEntity("X1-AA11-OLD", "X1-AA11", "PLANET", 1, 2,
+                "{\"symbol\":\"X1-AA11-OLD\"}", "2026-01-01T00:00:00Z"));
         systemRepository.replaceConnections("X1-AA11", List.of("X1-F100", "X1-F200"));
         return snapshot();
     }
 
     private String snapshot() throws Exception {
-        return list() + jdbc.queryForList("SELECT symbol FROM waypoints ORDER BY symbol").toString()
-                + jdbc.queryForList("SELECT * FROM systems ORDER BY symbol").toString();
+        return list() + TestStore.dump(store);
     }
 
     /** A write failing inside the transaction must undo the walk, the marker and the records. */
@@ -333,11 +330,11 @@ class SystemChartingIntegrationTest {
         record("X1-AA11", "RED_STAR", 1, 1);
         record("X1-BB11", "NEBULA", 2, 2);
         gateAnswers("X1-AA11", "X1-AA11-I1", "X1-BB11-G1");
-        doThrow(new DataIntegrityViolationException("simulated write failure"))
+        doThrow(new IllegalStateException("simulated write failure"))
                 .when(systemRepository).replaceConnections(any(), any());
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> getWaypoints("X1-AA11"))
-                .hasRootCauseInstanceOf(DataIntegrityViolationException.class);
+                .hasRootCauseInstanceOf(IllegalStateException.class);
 
         assertNothingStored();
     }
@@ -433,7 +430,7 @@ class SystemChartingIntegrationTest {
 
             getWaypoints("X1-AA11").andExpect(status200());
 
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections", Integer.class)).isZero();
+            assertThat(TestStore.connectionRows(store).size()).isZero();
             JsonNode e = entry(list(), "X1-AA11");
             assertThat(e.path("charted").asBoolean()).as(permanent.toString()).isTrue();
             assertThat(e.path("connections")).isEmpty();
@@ -453,7 +450,7 @@ class SystemChartingIntegrationTest {
             emptyTheStore();
             reset(client);
             systemRepository.upsertSystem("X1-AA11", "RED_STAR", 1, 1);
-            jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-AA11', '2026-01-01T00:00:00Z')");
+            TestStore.walkedAt(store, "X1-AA11", "2026-01-01T00:00:00Z");
             List<String> farEnds = new ArrayList<>();
             for (int i = 1; i <= 8; i++) {
                 farEnds.add("X1-F" + i + "00");
@@ -478,8 +475,7 @@ class SystemChartingIntegrationTest {
             refresh("X1-AA11");
 
             JsonNode after = list();
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_connections WHERE system_symbol = 'X1-AA11'",
-                    Integer.class)).as(scenario).isEqualTo(8);
+            assertThat(TestStore.connections(store, "X1-AA11").size()).as(scenario).isEqualTo(8);
             assertThat(entry(after, "X1-AA11").path("connections")).as(scenario).hasSize(8);
             assertThat(entry(after, "X1-F800").path("charted").asBoolean()).as(scenario).isFalse();   // still listed through them
             assertThat(entry(after, "X1-AA11").path("type").asText()).as(scenario).isEqualTo("BLUE_STAR");   // own record refreshed
@@ -553,7 +549,7 @@ class SystemChartingIntegrationTest {
 
     @Test
     void aLegacyChartedSystemSeenThroughAGateIsReadOnceAndFilled() throws Exception {
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-OLD1', '2026-01-01T00:00:00Z')");
+        TestStore.walkedAt(store, "X1-OLD1", "2026-01-01T00:00:00Z");
         assertThat(entry(list(), "X1-OLD1").path("x").isNull()).isTrue();
         walk("X1-AA11", gate("X1-AA11-I1", false));
         record("X1-AA11", "RED_STAR", 1, 1);
@@ -571,10 +567,10 @@ class SystemChartingIntegrationTest {
     // ── helpers ────────────────────────────────────────────────────────────────────────────
 
     private void assertNothingStored() throws Exception {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections")) {
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class))
-                    .as(table).isZero();
-        }
+        assertThat(TestStore.waypoints(store)).as("waypoints").isZero();
+        assertThat(TestStore.walked(store)).as("walked").isEmpty();
+        assertThat(TestStore.records(store)).as("records").isZero();
+        assertThat(TestStore.connectionRows(store)).as("connections").isEmpty();
         assertThat(list().path("total").asInt()).isZero();
     }
 
@@ -603,12 +599,12 @@ class SystemChartingIntegrationTest {
     @Test
     void aChartedFarEndShowsItsStoredJumpGateWithoutAGateRow() throws Exception {
         systemRepository.upsertSystem("X1-DD11", "BLUE_STAR", 5, 5);
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES ('X1-DD11', '2026-01-01T00:00:00Z')");
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
-                + "VALUES ('X1-DD11-G9', 'X1-DD11', 'JUMP_GATE', 0, 0, '{}', '2026-01-01T00:00:00Z')");
+        TestStore.walkedAt(store, "X1-DD11", "2026-01-01T00:00:00Z");
+        waypointRepository.upsert(new WaypointEntity("X1-DD11-G9", "X1-DD11", "JUMP_GATE", 0, 0,
+                "{}", "2026-01-01T00:00:00Z"));
 
         assertThat(entry(list(), "X1-DD11").path("gate").asText()).isEqualTo("X1-DD11-G9");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM gate_waypoints", Integer.class)).isZero();
+        assertThat(TestStore.gateRows(store)).isZero();
     }
 
     @Test
@@ -623,7 +619,7 @@ class SystemChartingIntegrationTest {
         record("X1-BB11", "RED_STAR", 1, 1);
         when(client.fetchJumpGate(any(), any(), any())).thenThrow(new ApiException(HttpStatus.NOT_FOUND, "gone"));
         getWaypoints("X1-BB11").andExpect(status200());
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM gate_waypoints", Integer.class)).isZero();
+        assertThat(TestStore.gateRows(store)).isZero();
     }
 
     private org.springframework.test.web.servlet.ResultActions getWaypoints(String system) {
@@ -697,18 +693,6 @@ class SystemChartingIntegrationTest {
     private JsonNode json(String text) {
         try {
             return mapper.readTree(text);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-charting");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

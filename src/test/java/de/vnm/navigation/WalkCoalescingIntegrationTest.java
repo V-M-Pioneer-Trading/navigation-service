@@ -1,5 +1,9 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -13,9 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -27,8 +29,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -69,13 +69,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class WalkCoalescingIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String AUTH = TestCenter.OPERATOR_BEARER;
     private static final String BASE = "/api/navigation/v1";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -85,7 +84,8 @@ class WalkCoalescingIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
 
     private final ExecutorService pool = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r);
@@ -96,9 +96,7 @@ class WalkCoalescingIntegrationTest {
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
     }
 
     @AfterEach
@@ -193,12 +191,12 @@ class WalkCoalescingIntegrationTest {
             verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
             if (gateFails) {
                 // the POST wrote nothing: the GET's plain walk replaced the listing, the record and connections stay
-                assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(1);
-                assertThat(jdbc.queryForList("SELECT connected_symbol FROM system_connections ORDER BY connected_symbol", String.class))
+                assertThat(x("X1-AA11")).isEqualTo(1);
+                assertThat(TestStore.connections(store, "X1-AA11"))
                         .containsExactly("X1-F100", "X1-F200");
                 assertThat(before).isNotEqualTo(snapshot());
             } else {
-                assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(9);
+                assertThat(x("X1-AA11")).isEqualTo(9);
                 verify(client, times(1)).fetchSystem("X1-F100", AUTH);
             }
             verifyNoMoreInteractions(client);   // P1: no more game requests than one POST's budget
@@ -226,7 +224,7 @@ class WalkCoalescingIntegrationTest {
         verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
         verify(client, times(1)).fetchSystem("X1-AA11", AUTH);
         verify(client, times(1)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
-        assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(9);
+        assertThat(x("X1-AA11")).isEqualTo(9);
         verify(client, times(1)).fetchSystem("X1-F100", AUTH);
         verifyNoMoreInteractions(client);   // P1: one POST's budget in total
     }
@@ -288,10 +286,9 @@ class WalkCoalescingIntegrationTest {
         JsonNode known = mapper.readTree(perform(get(BASE + "/systems")).getContentAsString(StandardCharsets.UTF_8));
         assertThat(known.path("data").findParents("symbol").stream()
                 .filter(e -> e.path("symbol").asText().matches("X1-(AA|BB)11")).count()).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-AA11'", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT x FROM systems WHERE symbol = 'X1-BB11'", Integer.class)).isEqualTo(2);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM waypoints WHERE system_symbol IN ('X1-AA11','X1-BB11')",
-                Integer.class)).isEqualTo(2);
+        assertThat(x("X1-AA11")).isEqualTo(1);
+        assertThat(x("X1-BB11")).isEqualTo(2);
+        assertThat(TestStore.waypointSymbols(store).stream().filter(s -> s.matches("X1-(AA|BB)11-.*")).count()).isEqualTo(2);
     }
 
     // ── d: AC4 ─────────────────────────────────────────────────────────────────────────────
@@ -375,8 +372,7 @@ class WalkCoalescingIntegrationTest {
             verify(client, times(1)).fetchWaypointsBySystem(eq("X1-AA11"), eq(AUTH));
             verify(client, times(2)).fetchJumpGate("X1-AA11", "X1-AA11-I1", AUTH);
             verify(client, never()).fetchSystem(eq("X1-F100"), any());   // no far end hangs off a failed gate
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM system_fetches WHERE system_symbol = 'X1-AA11'", Integer.class))
-                    .isEqualTo(1);   // the GET's walk committed; the POST wrote nothing
+            assertThat(TestStore.walked(store)).containsExactly("X1-AA11");   // the GET's walk committed; the POST wrote nothing
         }
     }
 
@@ -422,9 +418,9 @@ class WalkCoalescingIntegrationTest {
                 }
                 default -> {
                     walkHeld("X1-AA11", pages, good);
-                    doThrow(new DataIntegrityViolationException("simulated write failure"))
+                    doThrow(new IllegalStateException("simulated write failure"))
                             .when(systemCache).markComplete(any());
-                    expected = "DataIntegrityViolationException";
+                    expected = "IllegalStateException";
                 }
             }
 
@@ -457,7 +453,7 @@ class WalkCoalescingIntegrationTest {
     @Test
     void aRefreshWhoseOwnRecordReadFailsGivesBackItsClaim() throws Exception {
         seedWalkedSystem("X1-AA11");
-        jdbc.update("DELETE FROM systems WHERE symbol = 'X1-AA11'");
+        TestStore.forgetRecord(store, "X1-AA11");
         when(client.fetchSystem(eq("X1-AA11"), any())).thenThrow(new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "down"));
         assertThat(perform(refreshPost("X1-AA11", AUTH)).getStatus()).isEqualTo(503);
 
@@ -595,7 +591,7 @@ class WalkCoalescingIntegrationTest {
         assertThat(walker.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         assertThat(waypoint.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
         verify(client, times(1)).fetchWaypoint("X1-AA11", "X1-AA11-A1", AUTH);
-        assertThat(jdbc.queryForObject("SELECT type FROM waypoints WHERE symbol = 'X1-AA11-A1'", String.class))
+        assertThat(waypointRepository.findBySymbol("X1-AA11-A1").orElseThrow().getType())
                 .isEqualTo("MOON");   // the refresh landed after the walk's commit
     }
 
@@ -686,18 +682,19 @@ class WalkCoalescingIntegrationTest {
     /** A walked system: marker, one old waypoint, its own record and two stored connections. */
     private void seedWalkedSystem(String system) {
         systemRepository.upsertSystem(system, "RED_STAR", 1, 1);
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES (?, '2026-01-01T00:00:00Z')", system);
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
-                + "VALUES (?, ?, 'PLANET', 1, 2, ?, '2026-01-01T00:00:00Z')",
-                system + "-OLD", system, "{\"symbol\":\"" + system + "-OLD\"}");
+        TestStore.walkedAt(store, system, "2026-01-01T00:00:00Z");
+        waypointRepository.upsert(new WaypointEntity(system + "-OLD", system, "PLANET", 1, 2,
+                "{\"symbol\":\"" + system + "-OLD\"}", "2026-01-01T00:00:00Z"));
         systemRepository.replaceConnections(system, List.of("X1-F100", "X1-F200"));
     }
 
     private String snapshot() {
-        return jdbc.queryForList("SELECT symbol, type FROM waypoints ORDER BY symbol").toString()
-                + jdbc.queryForList("SELECT * FROM systems ORDER BY symbol")
-                + jdbc.queryForList("SELECT * FROM system_connections ORDER BY 1, 2")
-                + jdbc.queryForList("SELECT system_symbol FROM system_fetches ORDER BY 1");
+        return TestStore.dump(store);
+    }
+
+    private Integer x(String system) {
+        return systemRepository.findAllKnown().stream().filter(known -> known.symbol().equals(system))
+                .findFirst().orElseThrow().x();
     }
 
     private void walk(String system, JsonNode... waypoints) {
@@ -735,18 +732,6 @@ class WalkCoalescingIntegrationTest {
     private JsonNode json(String text) {
         try {
             return mapper.readTree(text);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-coalescing");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

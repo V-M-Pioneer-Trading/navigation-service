@@ -1,124 +1,124 @@
 package de.vnm.navigation.repository;
 
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Projections;
+import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.UpdateOneModel;
+import com.mongodb.client.model.UpdateOptions;
+import com.mongodb.client.model.Updates;
+import com.mongodb.client.model.WriteModel;
 import de.vnm.navigation.model.SystemSummary;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.bson.Document;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * The {@code systems} and {@code system_connections} tables (and the gate waypoint of each system, {@code gate_waypoints}): which systems this service
- * knows, where they are, and which gate connections each system's own gate listed.
+ * The {@code systems} collection: which systems this service knows, where they are, and which
+ * gate connections each system's own gate listed. One document per system:
+ * {@code {_id, type, x, y, recordedAt, walkedAt, connections, gate}}, each field there only once
+ * it is known; a system only known as the far end of a connection has a stub ({@code {_id}}).
  *
- * <p>A system is <em>listed</em> when its symbol is in {@code system_fetches}, in
- * {@code systems}, or is a {@code connected_symbol}. It is <em>charted</em> when
- * {@code system_fetches} has it, and for nothing else.
+ * <p>A system is <em>listed</em> when it has a record ({@code type}), a walk ({@code walkedAt}), or
+ * is in some system's {@code connections}. A document with only a {@code gate}, or a stub nothing
+ * connects to any more, is not. It is <em>charted</em> when it has a walk, and for nothing else.
  */
 @Repository
 public class SystemRepository {
 
-    /** One definition of "the stored gate of system %s", shared by the list and the gate re-read so they cannot drift. */
-    private static final String GATE_OF = """
-            COALESCE((SELECT g.waypoint_symbol FROM gate_waypoints g WHERE g.system_symbol = %1$s),
-                     (SELECT MIN(w.symbol) FROM waypoints w
-                      WHERE w.system_symbol = %1$s AND w.type = 'JUMP_GATE'))""";
+    static final String RECORDED_AT = "recordedAt";
 
-    private final NamedParameterJdbcTemplate jdbc;
+    private final Store store;
 
-    public SystemRepository(NamedParameterJdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public SystemRepository(Store store) {
+        this.store = store;
     }
 
     /** Whether the system's own record (type and position) is stored. */
     public boolean hasRecord(String symbol) {
-        Integer found = jdbc.query("SELECT 1 FROM systems WHERE symbol = :symbol",
-                new MapSqlParameterSource("symbol", symbol),
-                rs -> rs.next() ? 1 : null);
-        return found != null;
+        return store.findOne(Store.SYSTEMS, Filters.and(Filters.eq(symbol), Filters.exists("type"))) != null;
     }
 
     public void upsertSystem(String symbol, String type, int x, int y) {
-        jdbc.update("""
-                INSERT INTO systems (symbol, type, x, y, fetched_at)
-                VALUES (:symbol, :type, :x, :y, :fetchedAt)
-                ON CONFLICT(symbol) DO UPDATE SET type = excluded.type, x = excluded.x,
-                    y = excluded.y, fetched_at = excluded.fetched_at
-                """,
-                new MapSqlParameterSource()
-                        .addValue("symbol", symbol)
-                        .addValue("type", type)
-                        .addValue("x", x)
-                        .addValue("y", y)
-                        .addValue("fetchedAt", Instant.now().toString()));
+        store.upsert(Store.SYSTEMS, symbol, Updates.combine(Updates.set("type", type), Updates.set("x", x),
+                Updates.set("y", y), Updates.set(RECORDED_AT, Instant.now().toString())));
     }
 
-    /** Replaces what {@code systemSymbol}'s own gate listed. The caller owns the transaction. */
+    /** Replaces what {@code systemSymbol}'s own gate listed. */
     public void replaceConnections(String systemSymbol, Collection<String> connected) {
-        jdbc.update("DELETE FROM system_connections WHERE system_symbol = :systemSymbol",
-                new MapSqlParameterSource("systemSymbol", systemSymbol));
-        for (String other : new TreeSet<>(connected)) {
-            jdbc.update("""
-                    INSERT INTO system_connections (system_symbol, connected_symbol)
-                    VALUES (:systemSymbol, :connected)
-                    """,
-                    new MapSqlParameterSource()
-                            .addValue("systemSymbol", systemSymbol)
-                            .addValue("connected", other));
+        List<String> sorted = List.copyOf(new TreeSet<>(connected));
+        List<WriteModel<Document>> writes = new ArrayList<>();
+        writes.add(upsertModel(systemSymbol, Updates.set("connections", sorted)));
+        for (String other : sorted) {
+            if (!other.equals(systemSymbol)) {
+                writes.add(upsertModel(other, Updates.setOnInsert("_id", other)));
+            }
         }
+        store.bulk(Store.SYSTEMS, writes);
     }
 
-    /** Stores the jump gate waypoint of each system (one per system). The caller owns the transaction. */
+    /** Stores the jump gate waypoint of each system (one per system). */
     public void upsertGateWaypoints(Map<String, String> gateBySystem) {
-        gateBySystem.forEach((system, gate) -> jdbc.update("""
-                INSERT INTO gate_waypoints (system_symbol, waypoint_symbol) VALUES (:system, :gate)
-                ON CONFLICT(system_symbol) DO UPDATE SET waypoint_symbol = excluded.waypoint_symbol
-                """,
-                new MapSqlParameterSource().addValue("system", system).addValue("gate", gate)));
+        store.bulk(Store.SYSTEMS, gateBySystem.entrySet().stream()
+                .map(e -> upsertModel(e.getKey(), Updates.set("gate", e.getValue())))
+                .toList());
     }
 
-    /** The stored gate of a system: its `gate_waypoints` row, else its smallest stored JUMP_GATE waypoint; null when none. */
+    /** The stored gate of a system: the one a gate answer named, else its smallest stored JUMP_GATE waypoint; null when none. */
     public String findGate(String systemSymbol) {
-        return jdbc.query("SELECT " + GATE_OF.formatted(":symbol") + " AS gate",
-                new MapSqlParameterSource("symbol", systemSymbol),
-                rs -> rs.next() ? rs.getString("gate") : null);
+        return store.snapshot(() -> {
+            Document system = store.findOne(Store.SYSTEMS, Filters.eq(systemSymbol));
+            String gate = system == null ? null : system.getString("gate");
+            return gate != null ? gate : gateWaypoints(Filters.eq("systemSymbol", systemSymbol)).get(systemSymbol);
+        });
     }
 
     /** Every known system, sorted by symbol; connections sorted, never the system itself. */
     public List<SystemSummary> findAllKnown() {
-        Map<String, List<String>> connections = new LinkedHashMap<>();
-        jdbc.getJdbcOperations().query("""
-                SELECT system_symbol, connected_symbol FROM system_connections
-                WHERE system_symbol <> connected_symbol
-                ORDER BY system_symbol, connected_symbol
-                """,
-                rs -> {
-                    connections.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(rs.getString(2));
-                });
-        return jdbc.getJdbcOperations().query("""
-                SELECT k.symbol, s.x, s.y, s.type,
-                       EXISTS (SELECT 1 FROM system_fetches f WHERE f.system_symbol = k.symbol) AS charted,
-                       %s AS gate
-                FROM (SELECT system_symbol AS symbol FROM system_fetches
-                      UNION SELECT symbol FROM systems
-                      UNION SELECT connected_symbol FROM system_connections) k
-                LEFT JOIN systems s ON s.symbol = k.symbol
-                ORDER BY k.symbol
-                """.formatted(GATE_OF.formatted("k.symbol")),
-                (rs, row) -> {
-                    String symbol = rs.getString("symbol");
-                    int x = rs.getInt("x");
-                    Integer px = rs.wasNull() ? null : x;
-                    int y = rs.getInt("y");
-                    Integer py = rs.wasNull() ? null : y;
-                    return new SystemSummary(symbol, px, py, rs.getString("type"),
-                            rs.getInt("charted") == 1, connections.getOrDefault(symbol, List.of()), rs.getString("gate"));
-                });
+        return store.snapshot(() -> {
+            List<Document> systems = store.find(Store.SYSTEMS, new Document(), Sorts.ascending("_id"), null);
+            Map<String, String> fallbackGates = gateWaypoints(new Document());
+            Set<String> connectedTo = new HashSet<>();
+            systems.forEach(s -> connectedTo.addAll(connections(s)));
+            return systems.stream()
+                    .filter(s -> s.containsKey("type") || s.containsKey(SystemCacheRepository.WALKED_AT)
+                            || connectedTo.contains(s.getString("_id")))
+                    .map(s -> summary(s, fallbackGates))
+                    .toList();
+        });
+    }
+
+    private static SystemSummary summary(Document system, Map<String, String> fallbackGates) {
+        String symbol = system.getString("_id");
+        String gate = system.getString("gate");
+        return new SystemSummary(symbol, system.getInteger("x"), system.getInteger("y"), system.getString("type"),
+                system.containsKey(SystemCacheRepository.WALKED_AT),
+                connections(system).stream().filter(other -> !other.equals(symbol)).toList(),
+                gate != null ? gate : fallbackGates.get(symbol));
+    }
+
+    private static List<String> connections(Document system) {
+        return system.getList("connections", String.class, List.of());
+    }
+
+    /** System symbol to its smallest stored JUMP_GATE waypoint. */
+    private Map<String, String> gateWaypoints(org.bson.conversions.Bson systemFilter) {
+        Map<String, String> gates = new HashMap<>();
+        store.find(Store.WAYPOINTS, Filters.and(systemFilter, Filters.eq("type", "JUMP_GATE")),
+                        Sorts.ascending("_id"), Projections.include("systemSymbol"))
+                .forEach(w -> gates.putIfAbsent(w.getString("systemSymbol"), w.getString("_id")));
+        return gates;
+    }
+
+    private static UpdateOneModel<Document> upsertModel(String symbol, org.bson.conversions.Bson update) {
+        return new UpdateOneModel<>(new Document("_id", symbol), update, new UpdateOptions().upsert(true));
     }
 }

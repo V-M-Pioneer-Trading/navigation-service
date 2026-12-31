@@ -1,6 +1,8 @@
 package de.vnm.navigation.repository;
 
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Projections;
+import org.bson.Document;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -9,79 +11,70 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The {@code universe_state} row (which reset the stored universe data belongs to) and the one
- * statement set that empties every table holding it (meta#309).
+ * The one document of {@code universe_state} (which reset the stored universe data belongs to) and
+ * the emptying of every collection holding it (meta#309).
  *
- * <p>{@link #dropUniverse()} and {@link #save} never open a transaction: the caller owns it, so
- * the drop and the state write commit together.
+ * <p>The caller runs {@link #dropUniverse()} and {@link #save} in one {@link Store#write}, so the
+ * drop and the state write commit together.
  */
 @Repository
 public class UniverseStateRepository {
 
-    /** Every table of universe data, each with the column that says when its rows were read. */
-    private static final List<String> TABLES = List.of(
-            "waypoints", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints",
-            "construction_sites");
-    private static final List<String> TIMESTAMPED = List.of(
-            "waypoints", "shipyards", "system_fetches", "systems", "construction_sites");
+    static final String ID = "universe";
 
-    private final JdbcTemplate jdbc;
+    /** Every collection of universe data. */
+    private static final List<String> COLLECTIONS =
+            List.of(Store.WAYPOINTS, Store.SHIPYARDS, Store.SYSTEMS, Store.CONSTRUCTION_SITES);
+    /** The fields that say when something was read. */
+    private static final List<String> TIMESTAMPS =
+            List.of("fetchedAt", SystemRepository.RECORDED_AT, SystemCacheRepository.WALKED_AT);
 
-    public UniverseStateRepository(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    private final Store store;
+
+    public UniverseStateRepository(Store store) {
+        this.store = store;
     }
 
     /** The reset date the store was last emptied for, or empty when no reset was seen yet. */
     public Optional<Instant> resetDate() {
-        return jdbc.query("SELECT reset_date FROM universe_state WHERE id = 1",
-                rs -> rs.next() ? Optional.of(Instant.parse(rs.getString(1))) : Optional.empty());
+        return state().map(d -> Instant.parse(d.getString("resetDate")));
     }
 
     /** How many drops this database has had; 0 before the first. */
     public long generation() {
-        Long generation = jdbc.query("SELECT generation FROM universe_state WHERE id = 1",
-                rs -> rs.next() ? rs.getLong(1) : null);
-        return generation == null ? 0 : generation;
+        return state().map(d -> d.getLong("generation")).orElse(0L);
     }
 
     public void save(Instant resetDate, long generation) {
-        jdbc.update("""
-                INSERT INTO universe_state (id, reset_date, generation) VALUES (1, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET reset_date = excluded.reset_date,
-                    generation = excluded.generation
-                """, resetDate.toString(), generation);
+        store.replace(Store.UNIVERSE_STATE, document(resetDate.toString(), generation));
     }
 
-    /** Whether any stored row was read before {@code instant}; an unreadable {@code fetched_at} counts as older. */
+    /** Whether anything stored was read before {@code instant}; an unreadable time counts as older. */
     public boolean hasRowOlderThan(Instant instant) {
-        for (String table : TIMESTAMPED) {
-            boolean older = Boolean.TRUE.equals(jdbc.query("SELECT fetched_at FROM " + table, rs -> {
-                while (rs.next()) {
-                    if (readsBefore(rs.getString(1), instant)) {
-                        return true;
-                    }
-                }
-                return false;
-            }));
-            if (older) {
-                return true;
-            }
-        }
-        return false;
+        return COLLECTIONS.stream().anyMatch(collection ->
+                store.find(collection, new Document(), null, Projections.include(TIMESTAMPS)).stream()
+                        .anyMatch(d -> TIMESTAMPS.stream().filter(d::containsKey)
+                                .anyMatch(field -> readsBefore(d.getString(field), instant))));
     }
 
-    private static boolean readsBefore(String fetchedAt, Instant instant) {
+    /** Empties every collection of universe data. */
+    public void dropUniverse() {
+        COLLECTIONS.forEach(collection -> store.delete(collection, new Document()));
+    }
+
+    static Document document(String resetDate, long generation) {
+        return new Document("_id", ID).append("resetDate", resetDate).append("generation", generation);
+    }
+
+    private Optional<Document> state() {
+        return Optional.ofNullable(store.findOne(Store.UNIVERSE_STATE, Filters.eq(ID)));
+    }
+
+    private static boolean readsBefore(String time, Instant instant) {
         try {
-            return Instant.parse(fetchedAt).isBefore(instant);
+            return Instant.parse(time).isBefore(instant);
         } catch (DateTimeParseException | NullPointerException unreadable) {
             return true;
-        }
-    }
-
-    /** Empties every table of universe data. */
-    public void dropUniverse() {
-        for (String table : TABLES) {
-            jdbc.update("DELETE FROM " + table);
         }
     }
 }

@@ -42,10 +42,16 @@ class WaypointServiceTest {
     /** What the controller hands down: the caller's inbound header, forwarded verbatim. */
     private static final String SESSION_HEADER = "Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
 
+    private final de.vnm.navigation.repository.Store store = mock(de.vnm.navigation.repository.Store.class);
+
     @BeforeEach
     void setUp() {
+        lenient().doAnswer(inv -> {
+            inv.<Runnable>getArgument(0).run();
+            return null;
+        }).when(store).write(any(Runnable.class));
         service = new WaypointService(repository, systemCache, spaceTradersClient, systems, universe, objectMapper,
-                mock(org.springframework.transaction.PlatformTransactionManager.class));
+                store);
         lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
                 "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
     }

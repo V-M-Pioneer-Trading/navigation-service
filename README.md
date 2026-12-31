@@ -6,7 +6,7 @@ Waypoints and shipyards are read constantly — by the browser UI drawing a syst
 map, and by the autopilot planning routes — but SpaceTraders enforces a rate budget the
 whole fleet shares through **st-gateway**. Spending that budget re-fetching a waypoint
 whose coordinates have not moved since the universe was generated is the problem this
-service exists to remove. It stores what it fetches in SQLite and serves it back without
+service exists to remove. It stores what it fetches in MongoDB and serves it back without
 touching the budget again.
 
 Two consequences follow from that, and they explain most of the design:
@@ -17,7 +17,7 @@ Two consequences follow from that, and they explain most of the design:
 - **Nothing expires by default.** Waypoints and shipyards are kept until a caller
   explicitly asks for a refresh. Market prices are not here: market-service owns them.
 
-Java 21 / Spring Boot 3 / SQLite. Rewritten from an earlier Kotlin/Ktor/MongoDB service.
+Java 21 / Spring Boot 3 / MongoDB (database `navigation`). Rewritten from an earlier Kotlin/Ktor service.
 
 ---
 
@@ -30,7 +30,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints, construction_sites")]
+    DB[("MongoDB navigation<br/>waypoints,<br/>shipyards, systems,<br/>construction_sites,<br/>universe_state")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -74,7 +74,7 @@ flowchart TD
     B -- yes --> C{"forceRefresh?"}
     C -- yes --> F
     C -- no --> D{"Usable cached row?"}
-    D -- yes --> D1["200 from SQLite"]
+    D -- yes --> D1["200 from MongoDB"]
     D -- no --> F{"Signed-in caller?"}
     F -- no --> F1["401 Unauthorized"]
     F -- yes --> G["Fetch via st-gateway"]
@@ -110,7 +110,7 @@ stateDiagram-v2
 
     note right of Partial
         Listing requests still go upstream here.
-        Only Complete may be served from SQLite.
+        Only Complete may be served from the store.
     end note
 ```
 
@@ -277,7 +277,12 @@ Requirements: Java 21+. The Gradle wrapper is included.
 ./gradlew build            # compile, test, and build the executable jar
 ```
 
-The SQLite file and its parent directory are created on first run.
+It needs a MongoDB that is a replica set (a one-node one is enough), because writes are transactions:
+`docker run -d -p 27017:27017 mongo:8.0 --replSet rs0`, then `rs.initiate()` once in `mongosh`. The tests
+start their own containers and need Docker.
+
+Without MongoDB the service starts and stays up, `/api/navigation/v1` answers `503`, health says
+`"store":"down"`, and it tries again every 10 s.
 
 Upstream calls need st-gateway on `ST_GATEWAY_URL` (default `http://localhost:3002`).
 Without it the service still starts and still serves everything already cached; live
@@ -287,7 +292,9 @@ fetches answer `504`.
 
 | Environment variable  | Default                 | Description                                            |
 |-----------------------|-------------------------|--------------------------------------------------------|
-| `SQLITE_DB_PATH`      | `./data/navigation.db`  | SQLite file. Parent directory is created if missing.    |
+| `MONGODB_SRV_HOST`    | —                       | Production: the SRV host of the Atlas cluster. The service signs in as the host's AWS role (no password; never set `AWS_*` variables). Wins over `MONGODB_URI`. |
+| `MONGODB_URI`         | `mongodb://localhost:27017` | Local and tests. |
+| `SQLITE_DB_PATH`      | `./data/navigation.db`  | The file of the SQLite version, read once by the copy below and never written or deleted. |
 | `SERVER_PORT`         | `8080`                  | HTTP port.                                              |
 | `ST_GATEWAY_URL`      | `http://localhost:3002` | st-gateway base URL; `/proxy` is appended.              |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed on `/api/**`.   |
@@ -321,6 +328,7 @@ locally instead of pulling.
 ```bash
 docker run -d --name navigation-service --restart unless-stopped \
   -p 8080:8080 \
+  -e MONGODB_URI="$MONGODB_URI" \
   -e SQLITE_DB_PATH=/data/nav.db \
   -e ST_GATEWAY_URL=http://st-gateway:3002 \
   -e SPRING_PROFILES_ACTIVE=prod \
@@ -329,6 +337,15 @@ docker run -d --name navigation-service --restart unless-stopped \
   -v nav-data:/data \
   ghcr.io/v-m-pioneer-trading/navigation-service:latest
 ```
+
+### The one-off copy from SQLite
+
+At start, when the store is empty, was never copied into and the `SQLITE_DB_PATH` file exists, the service
+copies it: one transaction, so a copy that breaks off leaves nothing and is tried again. It makes no game
+request and leaves the file as it was. Requests answer `503` while it runs. It logs one line,
+`Universe data copied from SQLite in N ms: waypoints sqlite=a mongodb=a, ...` (also shipyards,
+constructionSites, systems, walkedSystems, connections, gateWaypoints); unequal counts copy nothing. Later
+starts log `already copied`. Market rows in the file are not copied: market-service owns markets.
 
 ---
 
@@ -339,7 +356,7 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 
 | Method | Path                                                  | Description                                    |
 |--------|-------------------------------------------------------|------------------------------------------------|
-| `GET`  | `/health`, `/api/navigation/health`                    | Liveness. Unversioned; never reads a credential and never asks auth-service, so it stays up when auth-service is down. |
+| `GET`  | `/health`, `/api/navigation/health`                    | Liveness. Unversioned; never reads a credential and never asks auth-service, so it stays up when auth-service is down. Answers `200` `{"status":"ok","store":"up"}`, or `"store":"down"` while MongoDB is not reached or the one-off copy has not finished. |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}`                | One waypoint.                                  |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/refresh`        | Re-fetch that waypoint.                        |
 | `GET`  | `/api/navigation/v1/systems/{systemSymbol}/waypoints`  | Every waypoint in a system.                    |
@@ -441,8 +458,8 @@ so the contract can be read, diffed and consumed without running the service.
 ./gradlew openapi
 ```
 
-regenerates it: the whole application context through MockMvc, with a throwaway SQLite
-file and the test stub of auth-service, so no external network and no real database (the stub binds a loopback port). The
+regenerates it: the whole application context through MockMvc, with no store
+and the test stub of auth-service, so no external network and no real database (the stub binds a loopback port). The
 output is the same bytes on Windows and Linux: keys sorted
 (`springdoc.writer-with-order-by-keys`), tags sorted and the server pinned to `/`
 (`OpenApiConfig`), LF line endings with a trailing newline (`.gitattributes` keeps a
@@ -478,10 +495,8 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **A system listing is all-or-nothing.** There is no partial fill: the first listing
   request for a system walks every page before answering, which on a large system is
   several upstream calls in one request.
-- **Single writer.** The Hikari pool is fixed at one connection because SQLite tolerates
-  concurrent writers poorly. Under load, writes serialise. A slow walk no longer holds the
-  connection or blocks reads (its upstream reads run outside any transaction); only its short
-  write does.
+- **Single writer.** Writes go one at a time through a lock in the process, each in a transaction; reads run
+  beside them. A walk's upstream reads run outside it. A second instance would not be covered by the lock.
 - **Concurrent misses are coalesced, with a shared fate.** Simultaneous live fetches for the same uncached
   waypoint share one upstream call: followers wait for the leader's result, so they ride its lane (an
   operator joining an automation leader waits in `background`) and receive its error, including a
@@ -495,11 +510,9 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   one; a first-walk GET and a POST of the same unwalked system make the charting reads of both
   (a far end is read once; a gate, and the POST's own record, may be read twice: at most 2 requests over one POST); a single-waypoint miss waits for a walk of
   its system that is running. Other instances do not coalesce.
-- **The system-completeness marker does not survive a schema-less migration.** A database
-  from before `system_fetches` existed has waypoint rows but no markers, so the first
-  listing per system after upgrading re-walks that system once. This is correct, just not
+- **A store that loses a system's walked mark** re-walks that system on its next listing. Correct, just not
   free.
-- **`shipyards` are never evicted.** Nothing prunes rows; the file grows with
+- **`shipyards` are never evicted.** Nothing prunes rows; the store grows with
   the number of distinct waypoints ever visited.
 - **The container runs as root** and writes to a root-owned volume. Changing this needs a
   coordinated `chown` of existing deployment volumes, so it has not been done.

@@ -5,14 +5,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.repository.Store;
 import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import de.vnm.navigation.repository.WaypointRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -37,18 +36,18 @@ public class ObservationService {
     private final UniverseStateRepository universe;
     private final ConstructionService construction;
     private final ObjectMapper mapper;
-    private final TransactionTemplate transaction;
+    private final Store store;
 
     public ObservationService(WaypointRepository waypoints, SystemRepository systems,
                               UniverseStateRepository universe, ConstructionService construction,
                               ObjectMapper mapper,
-                              PlatformTransactionManager transactionManager) {
+                              Store store) {
         this.waypoints = waypoints;
         this.systems = systems;
         this.universe = universe;
         this.construction = construction;
         this.mapper = mapper;
-        this.transaction = new TransactionTemplate(transactionManager);
+        this.store = store;
     }
 
     /** @throws IllegalArgumentException (400) when any part of the answer is not what the game sends */
@@ -73,7 +72,7 @@ public class ObservationService {
     // ── writes ───────────────────────────────────────────────────────────────────────
 
     private void recordSystems(List<JsonNode> scanned, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
@@ -88,7 +87,7 @@ public class ObservationService {
     }
 
     private void recordScannedWaypoints(List<JsonNode> scanned, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
@@ -101,7 +100,7 @@ public class ObservationService {
     }
 
     private void recordChart(JsonNode waypoint, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
@@ -110,7 +109,7 @@ public class ObservationService {
     }
 
     private void recordSupply(ConstructionService.Site site, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (!beforeReset(receivedAt)) {
                 construction.handOver(site, receivedAt);
             }

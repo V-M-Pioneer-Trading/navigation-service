@@ -1,5 +1,9 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -12,11 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -24,12 +25,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Future;
@@ -42,7 +40,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * Construction sites (meta#520) against a real SQLite file, every game request counted: the
+ * Construction sites (meta#520) against a real MongoDB, every game request counted: the
  * stored read never calls the game, a supply's hand-over and the operator's refresh write the
  * site, and a finished site is no longer under construction.
  */
@@ -50,7 +48,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class ConstructionSiteIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String SYSTEM = "X1-AA11";
     private static final String GATE = "X1-AA11-I1";
     private static final String READ = "/api/navigation/v1/waypoints/" + GATE + "/construction";
@@ -59,8 +56,8 @@ class ConstructionSiteIntegrationTest {
     private static final String NOW = "2026-12-20T10:00:00Z";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -68,18 +65,15 @@ class ConstructionSiteIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired DataSource dataSource;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
     @Autowired UniverseStateRepository universe;
 
     private GatedFetch gated;
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections",
-                "gate_waypoints", "construction_sites", "universe_state")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
         reset(client);
     }
 
@@ -165,7 +159,7 @@ class ConstructionSiteIntegrationTest {
         assertThat(fulfilled()).isEqualTo(80);
         assertThat(json(read(null)).path("site").path("readAt").asText()).isEqualTo(NOW);
 
-        jdbc.execute("DELETE FROM construction_sites");
+        TestStore.empty(store);
         handOver(lower, "2026-12-20T10:00:05Z");
         handOver(higher, NOW);
         assertThat(fulfilled()).isEqualTo(80);
@@ -190,7 +184,7 @@ class ConstructionSiteIntegrationTest {
     @Test
     void theLastDeliveryEndsTheConstructionInBothReadsAndChangesNothingElse() throws Exception {
         storeWaypoint(true);
-        jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES (?, ?)", SYSTEM, NOW);
+        TestStore.walkedAt(store, SYSTEM, NOW);
         String before = row();
 
         handOver(site(true, 1600, 1600), NOW);
@@ -207,7 +201,7 @@ class ConstructionSiteIntegrationTest {
     void anAbsentWaypointIsNotInsertedByAFinishedSite() throws Exception {
         handOver(site(true, 1600, 1600), NOW);
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
@@ -355,19 +349,6 @@ class ConstructionSiteIntegrationTest {
         assertThat(sites()).isZero();
     }
 
-    // ── an old database ─────────────────────────────────────────────────────────────
-
-    @Test
-    void aDatabaseWithoutTheTableGetsItAtStartAndKeepsItsRows() {
-        storeWaypoint(true);
-        jdbc.execute("DROP TABLE construction_sites");
-
-        new ResourceDatabasePopulator(new ClassPathResource("schema.sql")).execute(dataSource);
-
-        assertThat(sites()).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isEqualTo(1);
-    }
-
     // ── helpers ─────────────────────────────────────────────────────────────────────
 
     private static String site(boolean complete, int required, int fulfilled) {
@@ -410,7 +391,7 @@ class ConstructionSiteIntegrationTest {
     }
 
     private int sites() {
-        return jdbc.queryForObject("SELECT count(*) FROM construction_sites", Integer.class);
+        return TestStore.sites(store);
     }
 
     private int fulfilled() throws Exception {
@@ -425,28 +406,15 @@ class ConstructionSiteIntegrationTest {
 
     private void storeWaypoint(boolean underConstruction) {
         try {
-            jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) VALUES (?,?,?,?,?,?,?)",
-                    GATE, SYSTEM, "JUMP_GATE", 1, 2, mapper.writeValueAsString(waypoint(underConstruction)),
-                    "2026-01-01T00:00:00Z");
+            waypointRepository.upsert(new WaypointEntity(GATE, SYSTEM, "JUMP_GATE", 1, 2,
+                    mapper.writeValueAsString(waypoint(underConstruction)), "2026-01-01T00:00:00Z"));
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
     }
 
     private String row() {
-        return jdbc.queryForObject(
-                "SELECT symbol || system_symbol || type || x || y || raw_json || fetched_at FROM waypoints", String.class);
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-construction");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        WaypointEntity w = waypointRepository.findBySymbol(GATE).orElseThrow();
+        return w.getSymbol() + w.getSystemSymbol() + w.getType() + w.getX() + w.getY() + w.getRawJson() + w.getFetchedAt();
     }
 }

@@ -24,11 +24,14 @@ repositories {
 
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-jdbc")
+    // The plain driver, no Spring Data: the address is an SRV host, not a connection string (MongoSettings).
+    implementation("org.mongodb:mongodb-driver-sync")
+    // Only the one-off copy of the old store reads SQLite (meta#576); removed with it (meta#577).
     implementation("org.xerial:sqlite-jdbc:3.47.1.0")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.7.0")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.testcontainers:testcontainers")
 }
 
 tasks.withType<Test> {
@@ -43,8 +46,8 @@ tasks.test {
 }
 
 // Regenerates openapi.json in the repository root from the whole application context,
-// through MockMvc, with a throwaway SQLite file and the stub auth-service on a loopback port: no
-// external network. CI runs it and fails on any diff, so commit the result with the change behind it.
+// through MockMvc, with a store address nothing answers on and the stub auth-service on a loopback
+// port: no container, no external network. CI runs it and fails on any diff, so commit the result with the change behind it.
 tasks.register<Test>("openapi") {
     description = "Regenerates openapi.json from the application context."
     group = "documentation"

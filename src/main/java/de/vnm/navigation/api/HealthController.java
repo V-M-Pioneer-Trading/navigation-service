@@ -1,6 +1,8 @@
 package de.vnm.navigation.api;
 
 import de.vnm.navigation.introspection.web.IgnoreCredentials;
+import de.vnm.navigation.service.StoreProbe;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,9 +20,19 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class HealthController {
 
+    private final StoreProbe store;
+
+    public HealthController(StoreProbe store) {
+        this.store = store;
+    }
+
     @IgnoreCredentials
     @GetMapping({"/health", "/api/navigation/health"})
     public Map<String, String> health() {
-        return Map.of("status", "ok");
+        // Always 200, from memory: a store outage is no reason to restart the container.
+        Map<String, String> health = new LinkedHashMap<>();
+        health.put("status", "ok");
+        health.put("store", store.up() ? "up" : "down");
+        return health;
     }
 }
