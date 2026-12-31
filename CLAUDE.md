@@ -30,7 +30,7 @@ build-script change working on both.
 | `api/ShipyardController` | Its two routes | same |
 | `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down; its schema text says null position = "not read yet" and `connections: []` = no gate or gate not read yet, which is the contract | `service`, `introspection.web` (annotation) |
 | `api/schema/*` | Records (`Waypoint`, `SystemWaypointsResponse`, `Shipyard` and their members) that type the 200 bodies in the spec. Doc-only except `KnownSystem` and `KnownSystemsResponse`, which are the runtime body of `GET /systems`, and the three `Construction*` records, the runtime body of the construction routes (their field order is the wire order); every other handler still returns `JsonNode`/`Map`, so those bytes do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
-| `api/ConstructionController`, `service/ConstructionService`, `repository/ConstructionSiteRepository` | The stored construction site of a waypoint (meta#520): public read from the store alone, `universe:refresh` one-call re-read, and the store step of a supply hand-over (lower answers dropped); a complete site ends the waypoint's construction (also enforced in `WaypointRepository.upsert`) | `client`, `repository`, `auth` |
+| `api/ConstructionController`, `service/ConstructionService`, `repository/ConstructionSiteRepository` | The stored construction site of a waypoint (meta#520): public read from the store alone, one-call re-read (`universe:refresh` or `fleet:control`, meta#589), and the store step of a supply hand-over (lower answers dropped); a complete site ends the waypoint's construction (also enforced in `WaypointRepository.upsert`) | `client`, `repository`, `auth` |
 | `api/ObservationController`, `service/ObservationService` | `POST /universe/observations` (`fleet:control`, meta#344): the body read at most 1 MiB, then the checks of the whole answer, then one write transaction; stores a scan, chart or construction supply answer, never calls the game, never writes `system_fetches`, drops an answer older than the reset date. The request body is documented inline in the spec: a component schema holding a free-form `data` object re-orders every component in `openapi.json` | `repository`, `auth` |
 | `api/HealthController` | `/health` and `/api/navigation/health`, `@IgnoreCredentials` | `introspection.web` (annotation) |
 | `auth/Session`, `auth/Scopes`, `auth/CallerAttributes` | The verified identity handed to controllers (subject, the center's `kind`, scopes); the scope literals; the two request-attribute names | — |
@@ -60,6 +60,7 @@ build-script change working on both.
 | `repository/SystemRepository` | The `systems` collection (record, connections, gate waypoint, one document per system) and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
+| `config/OneLine` (+ `resources/logback-spring.xml`) | Replaces control characters and line separators in every log message and exception text; stack frames keep their lines. Keep both converters when the logging config changes | logback, Spring Boot logging |
 | `config/IntrospectionConfig` | Wires the client from `AUTH_INTROSPECTION_URL` / `_SECRET` (refuses to start without either), installs the interceptor on every path, registers the audit. A `WebMvcConfigurer`, so every `@WebMvcTest` slice gets it | `introspection` |
 | `config/MongoSettings`, `MongoConfig` | The client and its time limits (as market-service); `MONGODB_SRV_HOST` wins over `MONGODB_URI` | the MongoDB driver |
 | `config/StoreGateConfig` | `503` on `/api/navigation/v1/**`, after authorization, while the store is not ready, so no game call is made | `repository` |
@@ -144,7 +145,7 @@ Each of these is stated so a violation is visible in a diff:
     `@AllowPublic`, `@RequireSession`, `@RequireScope("…")` or `@IgnoreCredentials`.
     `DeclarationAudit` refuses to start the application otherwise, and refuses
     `@AllowPublic` / `@IgnoreCredentials` on a mutating method. "Undeclared" is never read
-    as "public" — at request time it is `500 this route declares no required scope`. There
+    as "public" — at request time it is `500 this route declares no required scope`. An empty or blank scope list is refused too; several literals mean any one of them, and only the construction refresh lists two (meta#589). There
     is no path-prefix guard to forget to extend: the declaration travels with the handler.
 14. **This service never parses, decodes or caches a token.** It sends the bytes to
     auth-service once per request — no retry, no cache — and acts on the answer. A token or
@@ -193,7 +194,7 @@ Changing any of these breaks a consumer:
 
 | Identifier | Depended on by |
 |------------|----------------|
-| `Authorization: Bearer <Clerk JWT>` on reads (optional) and refreshes (required, `universe:refresh`) | command-interface, automation-service |
+| `Authorization: Bearer <Clerk JWT>` on reads (optional) and refreshes (required, `universe:refresh`; the construction refresh also takes `fleet:control`) | command-interface, automation-service |
 | That same header being relayed verbatim to st-gateway | st-gateway's `interactive`/`background` lane assignment — the dashboard's responsiveness depends on it |
 | The `{"error":{"message":…}}` auth envelope and its five sentences | command-interface's shared error parser, automation-service's failure classifier; byte-identical across the fleet and pinned by `meta/fixtures/introspection.json` |
 | `AUTH_INTROSPECTION_URL` (full endpoint URL) and `AUTH_INTROSPECTION_SECRET` | The infrastructure stack; the image refuses to start without them |

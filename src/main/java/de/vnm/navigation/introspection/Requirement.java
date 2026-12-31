@@ -6,7 +6,7 @@ import java.util.Set;
 
 /**
  * What a route declared it needs, in the fixture's three tiers: {@code none},
- * {@code session} or one scope literal.
+ * {@code session} or scope literals, any one of which will do.
  *
  * <p>There is deliberately no fourth value for "undeclared". {@code none} is a route that
  * <i>said</i> no credential is needed; a route nobody declared anything for is a
@@ -22,17 +22,17 @@ public final class Requirement {
      */
     private static final Set<String> RESERVED = Set.of("none", "session", "ignore-credentials");
 
-    private static final Requirement NONE = new Requirement(Tier.NONE, null);
-    private static final Requirement SESSION = new Requirement(Tier.SESSION, null);
+    private static final Requirement NONE = new Requirement(Tier.NONE, List.of());
+    private static final Requirement SESSION = new Requirement(Tier.SESSION, List.of());
 
     private enum Tier { NONE, SESSION, SCOPE }
 
     private final Tier tier;
-    private final String scope;
+    private final List<String> scopes;
 
-    private Requirement(Tier tier, String scope) {
+    private Requirement(Tier tier, List<String> scopes) {
         this.tier = tier;
-        this.scope = scope;
+        this.scopes = scopes;
     }
 
     /**
@@ -50,23 +50,28 @@ public final class Requirement {
     }
 
     /**
-     * The session must carry exactly this scope literal.
+     * The session must carry one of these scope literals, exactly. Almost every route names one.
      *
-     * @throws IllegalArgumentException for a blank literal, one containing whitespace (the
-     *                                  center's list is split on it, so no token could ever
-     *                                  carry it), or a reserved word
+     * @throws IllegalArgumentException for no literal at all, or for any literal that is blank,
+     *                                  contains whitespace (the center's list is split on it, so
+     *                                  no token could ever carry it) or is a reserved word
      */
-    public static Requirement scope(String literal) {
-        Objects.requireNonNull(literal, "scope literal");
-        if (!Fields.scopeSeparators(literal).equals(List.of(literal))) {
-            throw new IllegalArgumentException(
-                    "a required scope must be one non-empty literal without whitespace, not \"" + literal + "\"");
+    public static Requirement scope(String... literals) {
+        List<String> scopes = List.of(literals);
+        if (scopes.isEmpty()) {
+            throw new IllegalArgumentException("a required scope list must name at least one literal");
         }
-        if (RESERVED.contains(literal)) {
-            throw new IllegalArgumentException(
-                    "\"" + literal + "\" is not a scope; it is the name of another declaration");
+        for (String literal : scopes) {
+            if (!Fields.scopeSeparators(literal).equals(List.of(literal))) {
+                throw new IllegalArgumentException(
+                        "a required scope must be one non-empty literal without whitespace, not \"" + literal + "\"");
+            }
+            if (RESERVED.contains(literal)) {
+                throw new IllegalArgumentException(
+                        "\"" + literal + "\" is not a scope; it is the name of another declaration");
+            }
         }
-        return new Requirement(Tier.SCOPE, literal);
+        return new Requirement(Tier.SCOPE, scopes);
     }
 
     /** {@code true} when the route declared that it needs no credential. */
@@ -79,26 +84,26 @@ public final class Requirement {
      * {@code session}, and by exact membership for a scope.
      */
     boolean admits(Identity identity) {
-        return tier != Tier.SCOPE || identity.hasScope(scope);
+        return tier != Tier.SCOPE || scopes.stream().anyMatch(identity::hasScope);
     }
 
-    /** The fixture's spelling: {@code none}, {@code session} or the scope literal. */
+    /** The fixture's spelling: {@code none}, {@code session} or the scope literal (several joined by "or"). */
     @Override
     public String toString() {
         return switch (tier) {
             case NONE -> "none";
             case SESSION -> "session";
-            case SCOPE -> scope;
+            case SCOPE -> String.join(" or ", scopes);
         };
     }
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof Requirement that && tier == that.tier && Objects.equals(scope, that.scope);
+        return other instanceof Requirement that && tier == that.tier && scopes.equals(that.scopes);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(tier, scope);
+        return Objects.hash(tier, scopes);
     }
 }

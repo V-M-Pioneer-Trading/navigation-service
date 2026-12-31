@@ -334,7 +334,7 @@ class ConstructionSiteIntegrationTest {
 
     @Test
     void refreshNeedsTheScope() throws Exception {
-        assertThat(refresh(TestCenter.FLEET_CONTROL_BEARER).getStatus()).isEqualTo(403);
+        assertThat(refresh(TestCenter.SCOPELESS_BEARER).getStatus()).isEqualTo(403);
         verifyNoInteractions(client);
     }
 
