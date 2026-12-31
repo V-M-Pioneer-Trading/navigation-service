@@ -154,7 +154,7 @@ Each of these is stated so a violation is visible in a diff:
 
 **Startup, in order.** `SqliteDirectoryInitializer` runs on
 `ApplicationEnvironmentPreparedEvent` → Hikari opens the single connection → Spring runs
-`schema.sql` (`spring.sql.init.mode=always`, all `CREATE TABLE IF NOT EXISTS`) → beans
+`schema.sql` (`spring.sql.init.mode=always`, all `CREATE TABLE IF NOT EXISTS`, then the one `DROP TABLE IF EXISTS markets`) → beans
 start (`IntrospectionConfig` refuses here without `AUTH_INTROSPECTION_URL` /
 `_SECRET`) → once every singleton exists, `DeclarationAudit` walks every
 `@RequestMapping` handler and refuses to start if one is undeclared (other handler types

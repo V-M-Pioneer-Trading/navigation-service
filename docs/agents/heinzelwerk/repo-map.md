@@ -51,7 +51,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 
 ## Persistence
 - SQLite, Hikari pool 1. `src/main/resources/application.properties:5-9`
-- Tables `waypoints`, `shipyards`, `system_fetches`. `src/main/resources/schema.sql:1,13,22,34`
+- Tables `waypoints`, `shipyards`, `system_fetches`. `src/main/resources/schema.sql:1,13,33`
 - No migration tool: `schema.sql` runs every startup (`mode=always`) and must stay `IF NOT EXISTS` additive. `src/main/resources/application.properties:13`, `CLAUDE.md:301-302`
 - DB directory created by a listener added in main, not a bean. `src/main/java/de/vnm/navigation/NavigationServiceApplication.java:14`
 - The "data/" dir (SQLite default "./data/navigation.db") is git-ignored (`.gitignore:39`, `src/main/resources/application.properties:5`)
