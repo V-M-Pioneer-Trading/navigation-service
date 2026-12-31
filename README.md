@@ -357,6 +357,9 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |
 
+Both shipyard routes answer with `X-Read-At` (meta#518): the instant the body was read from the game, the stored
+row's time or now for a live read, for visitors too. It is absent if the stored time is unreadable.
+
 ### Observations
 
 fleet-service hands over what a ship's scan, chart or construction supply ([Construction sites](#construction-sites)) answered, right after its own game call, with the operator's token (`fleet:control`). This service makes no game call for it and never writes `system_fetches`, so a system still gets its first walk. One short write transaction, after every check passed; any bad element (symbol, system match, integer position, more than 1000 elements, a body over 1 MiB) rejects the whole answer with `400` (`413` for size).

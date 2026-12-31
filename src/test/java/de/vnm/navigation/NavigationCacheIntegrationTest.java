@@ -154,7 +154,7 @@ class NavigationCacheIntegrationTest {
 
         marketService.get("X1-FQ86-A1", OPERATOR, false, SESSION_HEADER);
         reset(spaceTradersClient);
-        JsonNode fromCache = marketService.get("X1-FQ86-A1", null, false, null);
+        JsonNode fromCache = marketService.get("X1-FQ86-A1", null, false, null).data();
 
         assertThat(fromCache.path("tradeGoods").get(0).path("purchasePrice").asInt()).isEqualTo(100);
         verifyNoInteractions(spaceTradersClient);

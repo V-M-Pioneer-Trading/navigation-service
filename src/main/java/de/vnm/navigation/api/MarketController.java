@@ -66,7 +66,7 @@ public class MarketController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(marketService.get(symbol, session, forceRefresh, callerAuthorization));
+        return ResponseEntity.ok(marketService.get(symbol, session, forceRefresh, callerAuthorization).data());
     }
 
     @Operation(
@@ -100,6 +100,6 @@ public class MarketController {
             @RequestAttribute(value = CallerAttributes.CALLER_AUTHORIZATION_ATTRIBUTE, required = false)
             String callerAuthorization) {
 
-        return ResponseEntity.ok(marketService.refresh(symbol, session, callerAuthorization));
+        return ResponseEntity.ok(marketService.refresh(symbol, session, callerAuthorization).data());
     }
 }

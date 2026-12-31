@@ -49,7 +49,7 @@ class MarketServiceTest {
     void get_freshCache_returnsDataWithoutCallingUpstream() {
         when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(10))));
 
-        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);
@@ -61,7 +61,7 @@ class MarketServiceTest {
         when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
                 .thenReturn(upstreamMarket());
 
-        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verify(spaceTradersClient).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
@@ -80,7 +80,7 @@ class MarketServiceTest {
         when(spaceTradersClient.fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER))
                 .thenReturn(upstreamMarket());
 
-        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+        JsonNode result = service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verify(spaceTradersClient).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
@@ -156,7 +156,7 @@ class MarketServiceTest {
     void get_cacheHit_noTokenAtAll_stillSucceeds() {
         when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(10))));
 
-        JsonNode result = service.get(SYMBOL, null, false, null);
+        JsonNode result = service.get(SYMBOL, null, false, null).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);
@@ -179,7 +179,7 @@ class MarketServiceTest {
     void get_staleCache_noToken_servesTheStoredRowWithoutCallingUpstream() {
         when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(marketEntity(secondsAgo(3600))));
 
-        JsonNode result = service.get(SYMBOL, null, false, null);
+        JsonNode result = service.get(SYMBOL, null, false, null).data();
 
         assertThat(result.path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);
@@ -249,8 +249,8 @@ class MarketServiceTest {
             de.vnm.navigation.ConcurrencyGates.awaitParkedInRun(1, threads);
             release.countDown();
 
-            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
-            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).path("symbol").asText()).isEqualTo(SYMBOL);
+            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).data().path("symbol").asText()).isEqualTo(SYMBOL);
+            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).data().path("symbol").asText()).isEqualTo(SYMBOL);
             verify(spaceTradersClient, times(1)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
             verify(repository, times(1)).upsert(any());
         } finally {
@@ -268,7 +268,7 @@ class MarketServiceTest {
 
         assertThatThrownBy(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER))
                 .isInstanceOf(ApiException.class);
-        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).path("symbol").asText()).isEqualTo(SYMBOL);
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data().path("symbol").asText()).isEqualTo(SYMBOL);
 
         verify(spaceTradersClient, times(2)).fetchMarket(SYSTEM, SYMBOL, SESSION_HEADER);
     }
@@ -280,7 +280,7 @@ class MarketServiceTest {
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(marketEntity(secondsAgo(1))));
 
-        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).path("symbol").asText()).isEqualTo(SYMBOL);
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data().path("symbol").asText()).isEqualTo(SYMBOL);
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -302,8 +302,8 @@ class MarketServiceTest {
         return objectMapper.createObjectNode().put("symbol", symbol).set("tradeGoods", objectMapper.createArrayNode());
     }
 
-    private static String symbolOf(JsonNode node) {
-        return node.path("symbol").asText();
+    private static String symbolOf(CachedResourceService.Answer answer) {
+        return answer.data().path("symbol").asText();
     }
 
     /** AC4: an anonymous caller never joins a session leader's flight; it gets 401 and the call count stays 1. */

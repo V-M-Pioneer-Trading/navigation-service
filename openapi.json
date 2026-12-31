@@ -668,7 +668,17 @@
                 }
               }
             },
-            "description": "Shipyard data"
+            "description": "Shipyard data",
+            "headers": {
+              "X-Read-At": {
+                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
+                "schema": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "style": "simple"
+              }
+            }
           },
           "400": {
             "description": "Malformed waypoint symbol"
@@ -722,7 +732,17 @@
                 }
               }
             },
-            "description": "Updated shipyard data"
+            "description": "Updated shipyard data",
+            "headers": {
+              "X-Read-At": {
+                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
+                "schema": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "style": "simple"
+              }
+            }
           },
           "400": {
             "description": "Malformed waypoint symbol"
