@@ -97,7 +97,7 @@ class UniverseResetIntegrationTest {
 
     @BeforeEach
     void emptyEverything() {
-        for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems",
+        for (String table : List.of("waypoints", "shipyards", "system_fetches", "systems",
                 "system_connections", "construction_sites", "universe_state")) {
             jdbc.execute("DELETE FROM " + table);
         }
@@ -110,7 +110,7 @@ class UniverseResetIntegrationTest {
         when(spaceTradersClient.fetchWaypointsBySystem(SYSTEM, HEADER)).thenReturn(List.of(waypoint()));
     }
 
-    /** Before meta#309 nothing invalidated the store after a reset: stored systems, waypoints, markets, shipyards and gate links are gone, the known list is empty. */
+    /** Before meta#309 nothing invalidated the store after a reset: stored systems, waypoints, shipyards and gate links are gone, the known list is empty. */
     @Test
     void aSeenResetEmptiesEveryStoredTableAndTheKnownSystemsList() {
         watcher.poll();                       // records the old reset
@@ -121,7 +121,7 @@ class UniverseResetIntegrationTest {
         watcher.poll();
 
         assertThat(systems.findAllKnown()).isEmpty();
-        for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints",
+        for (String table : List.of("waypoints", "shipyards", "system_fetches", "systems", "system_connections", "gate_waypoints",
                 "construction_sites")) {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class)).as(table).isZero();
         }
@@ -327,8 +327,6 @@ class UniverseResetIntegrationTest {
 
     private void walkAndStoreOtherRows() {
         waypoints.getWaypointsBySystem(SYSTEM, OPERATOR, false, HEADER);
-        jdbc.update("INSERT INTO markets (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-A1', ?, '{}', ?)",
-                SYSTEM, Instant.now().toString());
         jdbc.update("INSERT INTO shipyards (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-A1', ?, '{}', ?)",
                 SYSTEM, Instant.now().toString());
         jdbc.update("INSERT INTO construction_sites (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-I1', ?, '{}', ?)",

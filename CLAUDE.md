@@ -27,9 +27,9 @@ build-script change working on both.
 |------|------|------------|
 | `NavigationServiceApplication` | Boot entry point; registers `SqliteDirectoryInitializer` | `config` |
 | `api/WaypointController` | Waypoint and system routes, each declaring its credential requirement; receives the verified `Session` (or null) and the raw `Authorization` header to forward | `service`, `auth`, `introspection.web` (annotations) |
-| `api/MarketController`, `api/ShipyardController` | Their two routes each | same |
+| `api/ShipyardController` | Its two routes | same |
 | `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down; its schema text says null position = "not read yet" and `connections: []` = no gate or gate not read yet, which is the contract | `service`, `introspection.web` (annotation) |
-| `api/schema/*` | Records (`Waypoint`, `SystemWaypointsResponse`, `Market`, `Shipyard` and their members) that type the 200 bodies in the spec. Doc-only except `KnownSystem` and `KnownSystemsResponse`, which are the runtime body of `GET /systems`, and the three `Construction*` records, the runtime body of the construction routes (their field order is the wire order); every other handler still returns `JsonNode`/`Map`, so those bytes do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
+| `api/schema/*` | Records (`Waypoint`, `SystemWaypointsResponse`, `Shipyard` and their members) that type the 200 bodies in the spec. Doc-only except `KnownSystem` and `KnownSystemsResponse`, which are the runtime body of `GET /systems`, and the three `Construction*` records, the runtime body of the construction routes (their field order is the wire order); every other handler still returns `JsonNode`/`Map`, so those bytes do not change. They may lag upstream SpaceTraders 2.3.0 | springdoc annotations |
 | `api/ConstructionController`, `service/ConstructionService`, `repository/ConstructionSiteRepository` | The stored construction site of a waypoint (meta#520): public read from the store alone, `universe:refresh` one-call re-read, and the store step of a supply hand-over (lower answers dropped); a complete site ends the waypoint's construction (also enforced in `WaypointRepository.upsert`) | `client`, `repository`, `auth` |
 | `api/ObservationController`, `service/ObservationService` | `POST /universe/observations` (`fleet:control`, meta#344): the body read at most 1 MiB, then the checks of the whole answer, then one write transaction; stores a scan, chart or construction supply answer, never calls the game, never writes `system_fetches`, drops an answer older than the reset date. The request body is documented inline in the spec: a component schema holding a free-form `data` object re-orders every component in `openapi.json` | `repository`, `auth` |
 | `api/HealthController` | `/health` and `/api/navigation/health`, `@IgnoreCredentials` | `introspection.web` (annotation) |
@@ -41,7 +41,7 @@ build-script change working on both.
 | `client/AuthStatusClient` | The one tokenless GET of auth-service `/auth/v1/status` for `resetDate` (2 s, no retry, no redirect, 64 KiB cap) | — |
 | `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `TransactionTemplate`, no `@Transactional`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction); `rereadGate`, the operator's one-system gate re-read (meta#351) | `client`, `repository`, `model` |
 | `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
-| `service/MarketService`, `service/ShipyardService` | Only what differs: repository, upstream call, TTL | `CachedResourceService` |
+| `service/ShipyardService` | Only what differs: repository, upstream call | `CachedResourceService` |
 | `service/SystemService` | The known-systems read. No client, no `Session`, no other service | `repository`, `model` |
 | `service/SystemCharting` | What a first walk adds to the known-systems list: own record, gate (and the gate waypoint symbols its connections list, kept in `gate_waypoints`), far-end records, in one place; reads before writes; the far-end budget `MAX_FAR_END_READS`. The `claimed` set (per instance) keeps two concurrent walks from reading one record twice. Also `rereadGate`, the operator's gate re-read (2 calls at most), and `gateState`, the one definition of "readable gate" shared with the walk. A plain class built by `WaypointService`, not a bean | `client`, `repository` |
 | `service/GateOutcome`, `service/GateRereadResult` | The answer of the gate re-read (`POST /systems/{s}/gate/refresh`, meta#351): the outcome enum and the gate symbol. Public, so `api` can map them to its own schema record `GateRefreshResponse` | — |
@@ -49,7 +49,7 @@ build-script change working on both.
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
 | `repository/WaypointRepository` | The `waypoints` table | `model` |
-| `repository/LocationDataRepository` (+ `Market`/`Shipyard`/`ConstructionSite` subclasses) | The `markets`, `shipyards` and `construction_sites` tables | `model` |
+| `repository/LocationDataRepository` (+ `Shipyard`/`ConstructionSite` subclasses) | The `shipyards` and `construction_sites` tables | `model` |
 | `repository/SystemCacheRepository` | The `system_fetches` marker table | — |
 | `repository/UniverseStateRepository` | The `universe_state` row (reset date, drop generation) and the one statement set that empties all eight universe tables; never opens a transaction | — |
 | `service/UniverseResetWatcher` | The 60 s poll of auth-service status, via `client/AuthStatusClient`, and the one drop transaction (drop + state write). `WaypointService` reads the generation before a walk's reads and skips its write transaction if it moved | `client`, `repository` |
@@ -69,8 +69,8 @@ build-script change working on both.
   the client) imports nothing from the rest of the service; only `introspection.web` knows
   `auth`, to publish the `Session`.
 - **No controller calls another controller, and no service calls another service.** Both
-  happened before (`MarketController` used a static on `WaypointController`; `MarketService`
-  used statics on `WaypointService`). Shared behaviour goes in `Symbols`, `LiveFetch`,
+  happened before (the market controller and service, since moved to market-service, used statics on
+  their waypoint counterparts). Shared behaviour goes in `Symbols`, `LiveFetch`,
   `CachedJson`, or `CachedResourceService`.
 - `client` must not import from `api` or `auth`. `SpaceTradersClient` forwards exactly one
   credential, the caller's verified Clerk session, relayed byte for byte on `Authorization`
@@ -125,9 +125,9 @@ Each of these is stated so a violation is visible in a diff:
     "no credential" would let an expired session read the cache silently and hide a
     misconfigured center. Only a *missing* (or not-exactly-`Bearer <token>`) `Authorization`
     header is anonymous, and only on a route that declared `@AllowPublic`.
-11. **A zero TTL disables caching outright.** (A positive TTL only bounds what a signed-in caller is served: a visitor gets the stored row at any age, since it can never cause a game call, meta#199.) It is an explicit branch, never a consequence
-    of the timestamp comparison — a row stamped at or after "now" must not read as a hit on
-    a service configured not to cache.
+11. **A stored row never expires on its own.** Only an explicit refresh replaces it (and a universe reset
+    drops it). A visitor gets the stored row and can never cause a game call (meta#199). Market data is
+    market-service's (meta#480), not stored or served here.
 12. **Every outbound call carries the caller's `Authorization` header unchanged, or none at
     all.** `IntrospectionInterceptor` republishes the raw header as
     `CALLER_AUTHORIZATION_ATTRIBUTE` only on the path where auth-service vouched for it, and it
@@ -207,8 +207,8 @@ Changing any of these breaks a consumer:
 - Symbols are hierarchical: `SECTOR-SYSTEM-WAYPOINT`, so `X1-FQ86-B29` belongs to `X1-FQ86`.
   The system symbol is derived by trimming after the last `-`; nothing looks it up.
 - Every SpaceTraders response wraps its payload in `data`, and list responses add `meta`.
-- Waypoints are effectively immutable; markets are not; shipyards change rarely.
-- `404` from upstream on `/market` or `/shipyard` means "this waypoint has no such
+- Waypoints are effectively immutable; shipyards change rarely.
+- `404` from upstream on `/shipyard` means "this waypoint has no such
   facility", not "the waypoint does not exist".
 - Upstream calls are relative to `${ST_GATEWAY_URL}/proxy` — st-gateway prefixes nothing
   else, so the paths below `/proxy` are literally SpaceTraders' own.
@@ -258,9 +258,6 @@ Notes that will save time:
 
 ### Known flake patterns
 
-- **Clock-boundary staleness.** Never assert TTL behaviour with a row timestamped
-  `Instant.now()`; on a coarse clock "now" is not yet "before now". Use at least one second
-  of separation — `MarketServiceTest.zeroTtl_alwaysRefetches` does.
 - **Row order.** `findBySystemSymbol` has an explicit `ORDER BY symbol`. Do not remove it:
   SQLite promises nothing about row order, and both the listing response and the tests
   assert a sequence.
@@ -272,10 +269,9 @@ st-gateway fixture cases) when this file was last updated.
 
 ## Extension conventions
 
-- **A new cached resource keyed by waypoint symbol** — market/shipyard shaped: add the
+- **A new cached resource keyed by waypoint symbol** — shipyard shaped: add the
   table to `schema.sql`, a `LocationDataRepository` subclass naming it, a
-  `CachedResourceService` subclass supplying the upstream call and TTL, and a controller.
-  Do not copy `MarketService`'s body; it has none worth copying.
+  `CachedResourceService` subclass supplying the upstream call, and a controller.
 - **A new upstream call**: add a method to `SpaceTradersClient` delegating to `fetchOne`,
   with `callerAuthorization` as its last parameter and threaded through from the controller.
   Do not hand-roll `retrieve()`/`onStatus`; the shared `exchange` is what guarantees
@@ -305,10 +301,10 @@ st-gateway fixture cases) when this file was last updated.
   names in `IntrospectionConformanceTest`. A new assertion key fails the suite until the
   harness learns to honour it — that is the point.
 - **A new config value**: put it in `application.properties` with an env-var default, add
-  it to the README table, and validate it where it is injected — see
-  `CachedResourceService`'s TTL check.
+  it to the README table, and validate it where it is injected.
 - **A new table**: `CREATE TABLE IF NOT EXISTS` only. `schema.sql` runs on every startup
-  against live databases; it must stay idempotent and additive. There is no migration tool.
+  against live databases; it must stay idempotent and additive. There is no migration tool. The one exception is
+  `DROP TABLE IF EXISTS markets` (meta#480), kept last in the script.
 - **A bug fix**: one regression test that fails against the pre-fix code, with a comment
   saying what the old behaviour was. Every regression test in this repo follows that shape.
 

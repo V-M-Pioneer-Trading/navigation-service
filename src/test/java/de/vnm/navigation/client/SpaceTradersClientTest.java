@@ -133,7 +133,7 @@ class SpaceTradersClientTest {
      * here asserted exactly that. st-gateway assigns the interactive lane from the Clerk
      * session it verifies for itself (auth-design.md decision 2), so a backend that
      * verifies the session and then forwards nothing degrades every one of its calls to
-     * {@code background} — with no error anywhere. An operator's map, market and shipyard
+     * {@code background} — with no error anywhere. An operator's map and shipyard
      * lookups queued behind autopilot traffic because of it.
      *
      * <p>Byte-for-byte, scheme included: st-gateway checks this signature itself, so any

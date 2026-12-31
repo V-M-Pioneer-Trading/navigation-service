@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Shared JDBC access for symbol-keyed cached resources (market, shipyard) that share the
+ * Shared JDBC access for symbol-keyed cached resources (shipyard, construction site) that share the
  * same {symbol, system_symbol, raw_json, fetched_at} shape as {@link WaypointRepository}'s
  * table, just without the coordinate/type columns. The table name is fixed per subclass,
  * never derived from request input.

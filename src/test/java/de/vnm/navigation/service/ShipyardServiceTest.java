@@ -110,6 +110,185 @@ class ShipyardServiceTest {
         verifyNoInteractions(spaceTradersClient);
     }
 
+    @Test
+    void get_malformedSymbol_rejectedBeforeTouchingTheCache() {
+        assertThatThrownBy(() -> service.get("NOSEPARATOR", OPERATOR, false, SESSION_HEADER))
+                .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(repository, spaceTradersClient);
+    }
+
+    /** Regression: simultaneous misses each called upstream; they now share one call and one upsert. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_concurrentMisses_shareOneUpstreamCallAndOneUpsert() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger started = new java.util.concurrent.atomic.AtomicInteger();
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER)).thenAnswer(inv -> {
+            started.incrementAndGet();
+            release.await(15, java.util.concurrent.TimeUnit.SECONDS);
+            return upstreamShipyard();
+        });
+        var pool = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r);
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            var leader = pool.submit(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            de.vnm.navigation.ConcurrencyGates.awaitCalls(started, 1);
+            java.util.List<Thread> threads = new java.util.concurrent.CopyOnWriteArrayList<>();
+            var follower = pool.submit(() -> {
+                threads.add(Thread.currentThread());
+                return service.get(SYMBOL, OPERATOR, false, SESSION_HEADER);
+            });
+            de.vnm.navigation.ConcurrencyGates.awaitParkedInRun(1, threads);
+            release.countDown();
+
+            assertThat(leader.get(10, java.util.concurrent.TimeUnit.SECONDS).data().path("symbol").asText()).isEqualTo(SYMBOL);
+            assertThat(follower.get(10, java.util.concurrent.TimeUnit.SECONDS).data().path("symbol").asText()).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void get_failedFetch_doesNotPoisonTheNextRequest() throws Exception {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+        when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER))
+                .thenThrow(new ApiException(HttpStatus.BAD_GATEWAY, "unreadable"))
+                .thenReturn(upstreamShipyard());
+
+        assertThatThrownBy(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER))
+                .isInstanceOf(ApiException.class);
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data().path("symbol").asText()).isEqualTo(SYMBOL);
+
+        verify(spaceTradersClient, times(2)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+    }
+
+    /** The flight that just finished stored a row: the elected leader serves it, no upstream call. */
+    @Test
+    void get_storedRowAppearsAfterTheFirstMiss_leaderServesItWithoutUpstream() {
+        when(repository.findBySymbol(SYMBOL))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(shipyardEntity()));
+
+        assertThat(service.get(SYMBOL, OPERATOR, false, SESSION_HEADER).data().path("symbol").asText()).isEqualTo(SYMBOL);
+        verifyNoInteractions(spaceTradersClient);
+    }
+
+    @Test
+    void refresh_alwaysFetches_withoutRereadingTheCache() throws Exception {
+        when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(upstreamShipyard());
+
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+
+        verify(spaceTradersClient).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+        verify(repository, never()).findBySymbol(any());
+    }
+
+    /** AC4: an anonymous caller never joins a session leader's flight; it gets 401 and the call count stays 1. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_anonymousWhileSessionLeaderInFlight_is401AndNeverJoins() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+
+            assertThatThrownBy(() -> service.get(SYMBOL, null, false, null))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(e -> assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchShipyard(any(), any(), any());
+        }
+    }
+
+    /** AC3: a different symbol is its own flight and gets its own body while the first is still in flight. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void get_differentSymbolsConcurrently_doNotCoalesce() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(any())).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            when(spaceTradersClient.fetchShipyard(SYSTEM, OTHER, SESSION_HEADER)).thenReturn(body(OTHER));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+
+            assertThat(symbolOf(service.get(OTHER, OPERATOR, false, SESSION_HEADER))).isEqualTo(OTHER);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(spaceTradersClient, times(1)).fetchShipyard(SYSTEM, OTHER, SESSION_HEADER);
+        }
+    }
+
+    /** AC5: concurrent forced refreshes share one call. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void refresh_concurrentRefreshes_shareOneUpstreamCall() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            var follower = gate.follower(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            gate.awaitFollowers(1);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            assertThat(symbolOf(follower.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+            verify(repository, times(1)).upsert(any());
+        }
+    }
+
+    /** AC5, intended: a forced refresh arriving while a non-forced leader is in flight joins it. */
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void refresh_joiningANonForcedLeader_sharesItsCall() throws Exception {
+        try (var gate = new de.vnm.navigation.GatedFetch()) {
+            when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.empty());
+            when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER))
+                    .thenAnswer(inv -> gate.hold(() -> body(SYMBOL)));
+            var leader = gate.leader(() -> service.get(SYMBOL, OPERATOR, false, SESSION_HEADER));
+            var follower = gate.follower(() -> service.refresh(SYMBOL, OPERATOR, SESSION_HEADER));
+            gate.awaitFollowers(1);
+            gate.release();
+
+            assertThat(symbolOf(leader.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            assertThat(symbolOf(follower.get(10, java.util.concurrent.TimeUnit.SECONDS))).isEqualTo(SYMBOL);
+            verify(spaceTradersClient, times(1)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+        }
+    }
+
+    /** AC5: after a flight completes, a forced refresh starts a new one. */
+    @Test
+    void refresh_sequentialRefreshes_eachFetch() {
+        when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(body(SYMBOL));
+
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+        service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
+
+        verify(spaceTradersClient, times(2)).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
+    }
+
+    private static final String OTHER = "X1-FQ86-C30";
+
+    private JsonNode body(String symbol) {
+        return objectMapper.createObjectNode().put("symbol", symbol).set("shipTypes", objectMapper.createArrayNode());
+    }
+
+    private static String symbolOf(CachedResourceService.Answer answer) {
+        return answer.data().path("symbol").asText();
+    }
+
     private JsonNode upstreamShipyard() throws Exception {
         return objectMapper.readTree("""
                 {"symbol":"X1-FQ86-B29","shipTypes":[]}""");
