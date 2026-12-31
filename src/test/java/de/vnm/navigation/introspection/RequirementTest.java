@@ -38,6 +38,25 @@ class RequirementTest {
         assertThat(Requirement.scope("fleet:control").admits(scopeless)).isFalse();
     }
 
+    /** A route may name two literals (meta#589): either one admits, nothing else does. */
+    @Test
+    void severalLiteralsAdmitAnyOfThemAndNothingElse() {
+        Requirement either = Requirement.scope("universe:refresh", "fleet:control");
+
+        assertThat(either.admits(CARRYING_FLEET_CONTROL)).isTrue();
+        assertThat(either.admits(new Identity("u", "operator", List.of("universe:refresh")))).isTrue();
+        assertThat(either.admits(new Identity("u", "operator", List.of("agent:reset")))).isFalse();
+        assertThat(either.admits(new Identity("u", "operator", List.of()))).isFalse();
+    }
+
+    @Test
+    void refusesAnEmptyListAndAListWithOneBadLiteral() {
+        assertThatThrownBy(() -> Requirement.scope(new String[0])).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Requirement.scope("fleet:control", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Requirement.scope("fleet:control", "session"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     /**
      * A literal no token could ever carry would be a route nobody can call, and a reserved
      * word spelled as a scope reads as a demand while producing its opposite. Both are

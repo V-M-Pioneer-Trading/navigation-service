@@ -8,11 +8,15 @@ import de.vnm.navigation.introspection.TestCenter;
 import de.vnm.navigation.service.ConstructionService;
 import de.vnm.navigation.service.GateOutcome;
 import de.vnm.navigation.service.GateRereadResult;
+import de.vnm.navigation.service.MarketService;
 import de.vnm.navigation.service.ObservationService;
+import de.vnm.navigation.service.ShipyardService;
 import de.vnm.navigation.service.SystemService;
 import de.vnm.navigation.service.WaypointService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -40,14 +44,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * navigation-service's own declarations, through the real interceptor, the real HTTP client
  * and a real stub of auth-service ({@link TestCenter}), on the real routes: public reads
- * with an optional identity, and refreshes that need {@code universe:refresh}.
+ * with an optional identity, and refreshes that need {@code universe:refresh} (the
+ * construction site's also takes {@code fleet:control}).
  *
  * <p>The fixture's 37 conditions are pinned separately, and generically, by
  * {@code IntrospectionConformanceTest}; this class pins what only this service decides —
  * which route declares what, and what reaches the controller.
  */
 @WebMvcTest({WaypointController.class, SystemController.class, ObservationController.class,
-        ConstructionController.class})
+        ConstructionController.class, MarketController.class, ShipyardController.class})
 @Import(GlobalExceptionHandler.class)
 class RouteAuthorizationTest {
 
@@ -63,6 +68,8 @@ class RouteAuthorizationTest {
     @MockitoBean SystemService systemService;
     @MockitoBean ObservationService observationService;
     @MockitoBean ConstructionService constructionService;
+    @MockitoBean MarketService marketService;
+    @MockitoBean ShipyardService shipyardService;
 
     private static final String SYMBOL = "X1-FQ86-B29";
     private static final String READ = "/api/navigation/v1/waypoints/" + SYMBOL;
@@ -254,7 +261,23 @@ class RouteAuthorizationTest {
         verify(waypointService).rereadGate("X1-FQ86", TestCenter.OPERATOR, TestCenter.OPERATOR_BEARER);
     }
 
-    // ── the construction site (meta#520): public read, universe:refresh for the re-read ─────
+    // ── fleet:control alone opens no other refresh (meta#589) ────────────────────────────
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/navigation/v1/waypoints/X1-FQ86-B29/refresh",
+            "/api/navigation/v1/systems/X1-FQ86/waypoints/refresh",
+            "/api/navigation/v1/waypoints/X1-FQ86-B29/market/refresh",
+            "/api/navigation/v1/waypoints/X1-FQ86-B29/shipyard/refresh",
+            "/api/navigation/v1/systems/X1-FQ86/gate/refresh"})
+    void otherRefreshes_withOnlyFleetControl_are403(String route) throws Exception {
+        expectRejection(mockMvc.perform(post(route).header("Authorization", TestCenter.MACHINE_FLEET_CONTROL_BEARER)),
+                403, "this action requires a scope this session does not carry");
+
+        verifyNoInteractions(waypointService, marketService, shipyardService);
+    }
+
+    // ── the construction site (meta#520): public read; universe:refresh or fleet:control (meta#589) ─
 
     private static final String SITE = READ + "/construction";
     private static final String SITE_REFRESH = SITE + "/refresh";
@@ -268,12 +291,23 @@ class RouteAuthorizationTest {
     }
 
     @Test
-    void constructionRefresh_withoutAHeader_is401_andWithFleetControlOnly_is403() throws Exception {
+    void constructionRefresh_withoutAHeader_is401_andWithNeitherScope_is403() throws Exception {
         expectRejection(mockMvc.perform(post(SITE_REFRESH)), 401, "a bearer token is required");
-        expectRejection(mockMvc.perform(post(SITE_REFRESH).header("Authorization", TestCenter.FLEET_CONTROL_BEARER)),
+        String body = expectRejection(
+                mockMvc.perform(post(SITE_REFRESH).header("Authorization", TestCenter.SCOPELESS_BEARER)),
                 403, "this action requires a scope this session does not carry");
 
+        assertThat(body).doesNotContain("universe:refresh").doesNotContain("fleet:control");
         verifyNoInteractions(constructionService);
+    }
+
+    @Test
+    void constructionRefresh_withOnlyFleetControl_reachesTheService() throws Exception {
+        mockMvc.perform(post(SITE_REFRESH).header("Authorization", TestCenter.MACHINE_FLEET_CONTROL_BEARER))
+               .andExpect(status().isOk());
+
+        verify(constructionService).refresh(SYMBOL, TestCenter.MACHINE_FLEET_CONTROLLER,
+                TestCenter.MACHINE_FLEET_CONTROL_BEARER);
     }
 
     @Test

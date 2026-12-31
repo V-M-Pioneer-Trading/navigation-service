@@ -76,6 +76,26 @@ class DeclarationAuditTest {
         @RequireScope("session") @PostMapping("/probe/reserved") String reserved() { return ""; }
     }
 
+    @RestController
+    static class EmptyScopeList {
+        @RequireScope({}) @PostMapping("/probe/no-scope") String none() { return ""; }
+    }
+
+    @RestController
+    static class OneBadScopeOfTwo {
+        @RequireScope({"fleet:control", ""}) @PostMapping("/probe/bad-second") String bad() { return ""; }
+    }
+
+    @Test
+    void anEmptyOrPartlyBlankScopeListRefusesToStart() {
+        runner.withUserConfiguration(EmptyScopeList.class, OneBadScopeOfTwo.class).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(startupFailure(context))
+                  .hasMessageContaining("{POST [/probe/no-scope]}")
+                  .hasMessageContaining("{POST [/probe/bad-second]}");
+        });
+    }
+
     @Test
     void aFullyDeclaredApplicationStarts() {
         runner.withUserConfiguration(FullyDeclared.class)
