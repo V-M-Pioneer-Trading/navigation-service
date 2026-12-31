@@ -32,11 +32,17 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -59,6 +65,9 @@ class UniverseResetIntegrationTest {
     private static final AtomicInteger statusCalls = new AtomicInteger();
     private static volatile int statusCode = 200;
     private static volatile String statusBody = "{\"state\":\"ready\",\"resetDate\":\"" + OLD_RESET + "\"}";
+    /** While set: headers, then silence, until the latch opens. */
+    private static volatile CountDownLatch stall;
+    private static final ExecutorService STATUS_THREADS = Executors.newCachedThreadPool();
     private static final HttpServer STATUS = startStatusServer();
 
     @DynamicPropertySource
@@ -83,6 +92,7 @@ class UniverseResetIntegrationTest {
     @AfterAll
     static void stopStatusServer() {
         STATUS.stop(0);
+        STATUS_THREADS.shutdownNow();
     }
 
     @BeforeEach
@@ -264,6 +274,57 @@ class UniverseResetIntegrationTest {
         assertThat(systems.findAllKnown()).isEmpty();
     }
 
+    /**
+     * meta#510: the request's own timeout ended with the headers, so a body that never came kept
+     * the poll, and with it every later poll, waiting for good.
+     */
+    @Test
+    void aStatusBodyThatStallsFailsThatPollAndTheNextOneSeesTheReset() {
+        watcher.poll();
+        walkAndStoreOtherRows();
+        UniverseResetWatcher polling = new UniverseResetWatcher(statusClient, state, transactions);
+
+        Logger log = (Logger) LoggerFactory.getLogger(UniverseResetWatcher.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        log.addAppender(logged);
+        CountDownLatch release = new CountDownLatch(1);
+        stall = release;
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(10), polling::poll);
+        } finally {
+            stall = null;
+            release.countDown();
+            log.detachAppender(logged);
+        }
+
+        assertThat(logged.list).filteredOn(e -> e.getLevel().toString().equals("WARN"))
+                .singleElement().extracting(ILoggingEvent::getFormattedMessage).asString()
+                .contains("not answered within 2 s");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM waypoints", Integer.class)).isEqualTo(1);
+
+        statusBody = status(NEW_RESET);
+        polling.poll();
+
+        assertThat(state.generation()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM waypoints", Integer.class)).isZero();
+    }
+
+    /** The 64 KiB cap: an answer over it is not read as a status. */
+    @Test
+    void anOversizedStatusAnswerKeepsTheStore() {
+        watcher.poll();
+        walkAndStoreOtherRows();
+        statusBody = "{\"resetDate\":\"" + NEW_RESET + "\",\"padding\":\"" + "x".repeat(70_000) + "\"}";
+
+        assertThatThrownBy(statusClient::resetDate)
+                .isInstanceOf(AuthStatusClient.UnavailableException.class)
+                .hasMessage("auth-service status answer too large");
+        watcher.poll();
+
+        assertThat(state.generation()).isZero();
+    }
+
     private void walkAndStoreOtherRows() {
         waypoints.getWaypointsBySystem(SYSTEM, OPERATOR, false, HEADER);
         jdbc.update("INSERT INTO markets (symbol, system_symbol, raw_json, fetched_at) VALUES ('X1-FQ86-A1', ?, '{}', ?)",
@@ -293,11 +354,26 @@ class UniverseResetIntegrationTest {
             HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
             server.createContext("/auth/v1/status", exchange -> {
                 statusCalls.incrementAndGet();
+                CountDownLatch release = stall;
+                if (release != null) {
+                    // The headers promise a body that never comes.
+                    exchange.sendResponseHeaders(200, 100);
+                    exchange.getResponseBody().flush();
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    exchange.close();
+                    return;
+                }
                 byte[] body = statusBody.getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(statusCode, body.length);
                 exchange.getResponseBody().write(body);
                 exchange.close();
             });
+            // A stalled answer must not block the next request.
+            server.setExecutor(STATUS_THREADS);
             server.start();
             return server;
         } catch (IOException e) {
