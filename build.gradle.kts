@@ -22,6 +22,9 @@ repositories {
     mavenCentral()
 }
 
+// Spring Boot 3.4 manages Testcontainers 1.20, which speaks a Docker API version that current engines (CI) refuse.
+extra["testcontainers.version"] = "1.21.4"
+
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     // The plain driver, no Spring Data: the address is an SRV host, not a connection string (MongoSettings).
