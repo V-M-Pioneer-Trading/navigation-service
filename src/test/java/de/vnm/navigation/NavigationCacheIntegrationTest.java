@@ -117,8 +117,11 @@ class NavigationCacheIntegrationTest {
 
         when(spaceTradersClient.fetchWaypointsBySystem(SYSTEM, SESSION_HEADER))
                 .thenReturn(List.of(waypoint("C3"), waypoint("D4")));
-        doThrow(new IllegalStateException("simulated write failure"))
-                .when(waypointRepository).upsert(argThat(e -> "X1-FQ86-D4".equals(e.getSymbol())));
+        // The new rows are written, then something fails before the transaction commits.
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new IllegalStateException("simulated write failure");
+        }).when(waypointRepository).upsertAll(org.mockito.ArgumentMatchers.any());
 
         assertThatThrownBy(() ->
                 waypointService.refreshWaypointsBySystem(SYSTEM, OPERATOR, SESSION_HEADER))
