@@ -57,6 +57,7 @@ build-script change working on both.
 | `repository/SystemRepository` | The `systems`, `system_connections` and `gate_waypoints` tables and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
+| `config/OneLine` (+ `resources/logback-spring.xml`) | Replaces control characters and line separators in every log message and exception text; stack frames keep their lines. Keep both converters when the logging config changes | logback, Spring Boot logging |
 | `config/IntrospectionConfig` | Wires the client from `AUTH_INTROSPECTION_URL` / `_SECRET` (refuses to start without either), installs the interceptor on every path, registers the audit. A `WebMvcConfigurer`, so every `@WebMvcTest` slice gets it | `introspection` |
 | `config/SqliteDirectoryInitializer` | Creating the database directory before the pool opens | — |
 | `config/OpenApiConfig` | The spec's info, its one server (`/`), sorted tags, and `additionalProperties: true` on every component schema with properties (springdoc drops the annotation form), so `openapi.json` is reproducible and the typed bodies stay open | springdoc |

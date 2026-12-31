@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Spring Boot's console logging (its pattern, colours and `logging.*` properties) with two converters
+  replaced, so that neither a message nor an exception text can start a log line (see config/OneLine).
+-->
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <conversionRule conversionWord="m" class="de.vnm.navigation.config.OneLine$Message"/>
+    <conversionRule conversionWord="wEx" class="de.vnm.navigation.config.OneLine$Trace"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>
