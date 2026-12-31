@@ -5,14 +5,22 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.ReplaceOneModel;
+import com.mongodb.client.model.ReplaceOptions;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
 import de.vnm.navigation.model.WaypointEntity;
 import org.bson.Document;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** {@code waypoints}: {@code {_id: symbol, systemSymbol, type, x, y, rawJson, fetchedAt}}. */
 @Repository
@@ -55,6 +63,35 @@ public class WaypointRepository {
         });
     }
 
+    /** {@link #upsert} for a whole refresh or scan: one read of the finished sites, one bulk write. */
+    public void upsertAll(List<WaypointEntity> entities) {
+        store.write(() -> {
+            Map<String, ObjectNode> building = new HashMap<>();
+            entities.forEach(entity -> {
+                ObjectNode node = underConstruction(entity.getRawJson());
+                if (node != null) {
+                    building.put(entity.getSymbol(), node);
+                }
+            });
+            Set<String> complete = building.isEmpty() ? Set.of()
+                    : store.find(Store.CONSTRUCTION_SITES, Filters.in("_id", building.keySet())).stream()
+                            .filter(this::isComplete).map(site -> site.getString("_id")).collect(Collectors.toSet());
+            store.bulk(Store.WAYPOINTS, entities.stream().map(entity -> {
+                String symbol = entity.getSymbol();
+                String rawJson = complete.contains(symbol) ? finished(building.get(symbol)) : entity.getRawJson();
+                return new ReplaceOneModel<>(new Document("_id", symbol), document(symbol, entity.getSystemSymbol(),
+                        entity.getType(), entity.getX(), entity.getY(), rawJson, entity.getFetchedAt()),
+                        new ReplaceOptions().upsert(true));
+            }).toList());
+        });
+    }
+
+    /** The stored rows among {@code symbols}, by symbol, in one read. */
+    public Map<String, WaypointEntity> findBySymbols(Collection<String> symbols) {
+        return store.find(Store.WAYPOINTS, Filters.in("_id", symbols)).stream().map(WaypointRepository::entity)
+                .collect(Collectors.toMap(WaypointEntity::getSymbol, Function.identity()));
+    }
+
     /** Marks a stored waypoint as no longer under construction; nothing else changes, nothing is inserted. */
     public void endConstruction(String symbol) {
         store.write(() -> findBySymbol(symbol).ifPresent(stored -> {
@@ -93,7 +130,11 @@ public class WaypointRepository {
 
     private boolean siteIsComplete(String symbol) {
         Document site = store.findOne(Store.CONSTRUCTION_SITES, Filters.eq(symbol));
-        return site != null && isTrue(tree(site.getString("rawJson")).path("isComplete"));
+        return site != null && isComplete(site);
+    }
+
+    private boolean isComplete(Document site) {
+        return isTrue(tree(site.getString("rawJson")).path("isComplete"));
     }
 
     /** The parsed waypoint when it says it is under construction, else null. */

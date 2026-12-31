@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
@@ -48,6 +49,8 @@ public class Store {
             .readConcern(ReadConcern.SNAPSHOT)
             .writeConcern(WriteConcern.MAJORITY)
             .build();
+
+    private static final long TURN_WAIT_SECONDS = 2;
 
     private final MongoClient client;
     private final MongoDatabase database;
@@ -80,11 +83,26 @@ public class Store {
         if (current.get() != null) {
             return work.get();
         }
-        writes.lock();
+        awaitTurn();
         try {
             return transaction(work);
         } finally {
             writes.unlock();
+        }
+    }
+
+    /**
+     * A write waits only so long for the one before it: with the store away each takes its
+     * timeouts, and a queue would add them up.
+     */
+    private void awaitTurn() {
+        try {
+            if (!writes.tryLock(TURN_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                throw new MongoException("timed out waiting for the writes before this one");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new MongoException("interrupted while waiting to write");
         }
     }
 

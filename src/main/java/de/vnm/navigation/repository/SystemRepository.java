@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * The {@code systems} collection: which systems this service knows, where they are, and which
@@ -48,8 +49,28 @@ public class SystemRepository {
     }
 
     public void upsertSystem(String symbol, String type, int x, int y) {
-        store.upsert(Store.SYSTEMS, symbol, Updates.combine(Updates.set("type", type), Updates.set("x", x),
-                Updates.set("y", y), Updates.set(RECORDED_AT, Instant.now().toString())));
+        store.upsert(Store.SYSTEMS, symbol, record(type, x, y));
+    }
+
+    /** A system's own record, as a game answer names it. */
+    public record SystemRecord(String symbol, String type, int x, int y) {}
+
+    /** Stores the records that are not stored yet (the first of a repeated symbol): one read, one bulk write. */
+    public void insertMissingRecords(List<SystemRecord> records) {
+        store.write(() -> {
+            Set<String> known = store.find(Store.SYSTEMS, Filters.and(
+                            Filters.in("_id", records.stream().map(SystemRecord::symbol).toList()), Filters.exists("type")))
+                    .stream().map(d -> d.getString("_id")).collect(Collectors.toCollection(HashSet::new));
+            store.bulk(Store.SYSTEMS, records.stream()
+                    .filter(r -> known.add(r.symbol()))
+                    .map(r -> upsertModel(r.symbol(), record(r.type(), r.x(), r.y())))
+                    .toList());
+        });
+    }
+
+    private static org.bson.conversions.Bson record(String type, int x, int y) {
+        return Updates.combine(Updates.set("type", type), Updates.set("x", x), Updates.set("y", y),
+                Updates.set(RECORDED_AT, Instant.now().toString()));
     }
 
     /** Replaces what {@code systemSymbol}'s own gate listed. */

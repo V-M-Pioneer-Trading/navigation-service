@@ -115,12 +115,11 @@ public class WaypointService {
         walks.awaitLive(systemSymbol + REFRESH_SUFFIX);
         // Concurrent misses for one symbol share one upstream call, mapping and upsert.
         return flight.run(symbol, () -> {
-            if (!forceRefresh) {
-                // A flight that finished just before this one was elected has stored the row.
-                Optional<WaypointEntity> stored = repository.findBySymbol(symbol);
-                if (stored.isPresent()) {
-                    return json.read(stored.get().getRawJson(), context);
-                }
+            // Also on forceRefresh: a store that is away is found out before the game call, not after it.
+            // Otherwise: a flight that finished just before this one was elected has stored the row.
+            Optional<WaypointEntity> stored = repository.findBySymbol(symbol);
+            if (!forceRefresh && stored.isPresent()) {
+                return json.read(stored.get().getRawJson(), context);
             }
             log.debug("Cache miss for {} — fetching from SpaceTraders", context);
             JsonNode data = spaceTradersClient.fetchWaypoint(systemSymbol, symbol, callerAuthorization);
@@ -206,7 +205,7 @@ public class WaypointService {
                     return;
                 }
                 repository.deleteBySystemSymbol(systemSymbol);
-                rows.forEach(repository::upsert);
+                repository.upsertAll(rows);
                 systemCache.markComplete(systemSymbol);
                 if (chart != null) {
                     chart.write();
