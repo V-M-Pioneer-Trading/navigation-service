@@ -432,7 +432,7 @@
             "description": "No bearer token, or auth-service says the presented one is not active"
           },
           "403": {
-            "description": "A verified session without the universe:refresh scope"
+            "description": "A verified session with neither the universe:refresh nor the fleet:control scope"
           },
           "409": {
             "description": "The stored waypoint is not under construction (no game call), or the game universe was reset while the site was read (nothing stored)"

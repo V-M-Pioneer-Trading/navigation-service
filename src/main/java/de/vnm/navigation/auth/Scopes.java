@@ -14,7 +14,8 @@ public final class Scopes {
     /**
      * May hand this service what the caller's own scan or chart call answered (meta#344). The
      * caller already proved this scope to fleet-service, which forwards the same token; the
-     * route stores only what that game call returned and makes no game call itself.
+     * route stores only what that game call returned and makes no game call itself. Also
+     * enough to re-read a construction site, and no other refresh (meta#589).
      */
     public static final String FLEET_CONTROL = "fleet:control";
 

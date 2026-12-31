@@ -17,7 +17,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-/** The stored construction site of a waypoint and the operator's one-call refresh (meta#520). */
+/** The stored construction site of a waypoint and its one-call refresh (meta#520). */
 @RestController
 @RequestMapping("/api/navigation/v1/waypoints/{symbol}/construction")
 @Tag(name = "Construction", description = "What a waypoint under construction still needs")
@@ -63,7 +63,7 @@ public class ConstructionController {
                      content = @Content(mediaType = "application/json", schema = @Schema(implementation = ConstructionSiteResponse.class))),
         @ApiResponse(responseCode = "400", description = "Malformed waypoint symbol", content = @Content),
         @ApiResponse(responseCode = "401", description = "No bearer token, or auth-service says the presented one is not active", content = @Content),
-        @ApiResponse(responseCode = "403", description = "A verified session without the universe:refresh scope", content = @Content),
+        @ApiResponse(responseCode = "403", description = "A verified session with neither the universe:refresh nor the fleet:control scope", content = @Content),
         @ApiResponse(responseCode = "409", description = "The stored waypoint is not under construction (no game call), or the game universe was reset while the site was read (nothing stored)", content = @Content),
         @ApiResponse(responseCode = "4XX", description = "Any other status st-gateway sent, relayed with its own message and its Retry-After / X-RateLimit-* headers - 429 when the shared rate budget is spent, 401 when the injected agent token was rejected",
                      content = @Content),
@@ -72,7 +72,7 @@ public class ConstructionController {
         @ApiResponse(responseCode = "504", description = "st-gateway did not answer", content = @Content),
         @ApiResponse(responseCode = "502", description = "st-gateway answered with something unreadable", content = @Content)
     })
-    @RequireScope(Scopes.UNIVERSE_REFRESH)
+    @RequireScope({Scopes.UNIVERSE_REFRESH, Scopes.FLEET_CONTROL})
     @PostMapping("/refresh")
     public ResponseEntity<ConstructionSiteResponse> refreshConstructionSite(
             @Parameter(description = "Waypoint symbol, e.g. X1-FQ86-I52")
