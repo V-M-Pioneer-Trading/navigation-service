@@ -3,6 +3,7 @@ package de.vnm.navigation.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -15,11 +16,16 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * One tokenless {@code GET} of auth-service's public status, read for its {@code resetDate}
  * (meta#309): how this service learns that the game universe was reset. Never calls the game.
- * One request per call, fixed {@value #TIMEOUT_SECONDS} s budget for the whole exchange, no
+ * One request per call, fixed {@value #TIMEOUT_SECONDS} s budget for the whole exchange, body
+ * included (the request's own timeout ends with the headers), no
  * retry (the caller polls again in a minute), no redirect.
  */
 public class AuthStatusClient {
@@ -50,28 +56,35 @@ public class AuthStatusClient {
 
     /** The game's current reset date, or empty when auth-service has none to report. */
     public Optional<Instant> resetDate() {
-        HttpResponse<java.io.InputStream> response;
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        CompletableFuture<HttpResponse<Void>> exchange = http.sendAsync(
+                HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(TIMEOUT_SECONDS)).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArrayConsumer(chunk -> chunk.ifPresent(bytes -> {
+                    // Thrown from here, it ends the exchange: nothing more is read.
+                    if (body.size() + bytes.length > MAX_RESPONSE_BYTES) {
+                        throw new UnavailableException("auth-service status answer too large");
+                    }
+                    body.writeBytes(bytes);
+                })));
         try {
-            response = http.send(HttpRequest.newBuilder(endpoint)
-                            .timeout(Duration.ofSeconds(TIMEOUT_SECONDS)).GET().build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-        } catch (IOException e) {
-            throw new UnavailableException("auth-service status not reachable: " + e.getClass().getSimpleName());
+            int status = exchange.get(TIMEOUT_SECONDS, TimeUnit.SECONDS).statusCode();
+            if (status != 200) {
+                throw new UnavailableException("auth-service status answered " + status);
+            }
+            String date = mapper.readTree(body.toByteArray()).path("resetDate").asText("");
+            return date.isBlank() ? Optional.empty() : Optional.of(parse(date));
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            throw new UnavailableException("auth-service status not answered within " + TIMEOUT_SECONDS + " s");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof UnavailableException tooLarge) {
+                throw tooLarge;
+            }
+            throw new UnavailableException("auth-service status not readable: " + e.getCause().getClass().getSimpleName());
         } catch (InterruptedException e) {
+            exchange.cancel(true);
             Thread.currentThread().interrupt();
             throw new UnavailableException("auth-service status read interrupted");
-        }
-        try (java.io.InputStream body = response.body()) {
-            if (response.statusCode() != 200) {
-                throw new UnavailableException("auth-service status answered " + response.statusCode());
-            }
-            byte[] bytes = body.readNBytes(MAX_RESPONSE_BYTES + 1);
-            if (bytes.length > MAX_RESPONSE_BYTES) {
-                throw new UnavailableException("auth-service status answer too large");
-            }
-            JsonNode status = mapper.readTree(bytes);
-            String date = status.path("resetDate").asText("");
-            return date.isBlank() ? Optional.empty() : Optional.of(parse(date));
         } catch (IOException e) {
             throw new UnavailableException("auth-service status unreadable: " + e.getClass().getSimpleName());
         }
