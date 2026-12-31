@@ -29,8 +29,6 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     // The plain driver, no Spring Data: the address is an SRV host, not a connection string (MongoSettings).
     implementation("org.mongodb:mongodb-driver-sync")
-    // Only the one-off copy of the old store reads SQLite (meta#576); removed with it (meta#577).
-    implementation("org.xerial:sqlite-jdbc:3.47.1.0")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.7.0")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

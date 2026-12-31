@@ -1,7 +1,7 @@
 package de.vnm.navigation.service;
 
-import de.vnm.navigation.repository.SqliteCopy;
 import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.StoreSetup;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -16,7 +16,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Makes the store ready at startup (collections, the one-off copy), and keeps knowing whether it
+ * Makes the store ready at startup (collections and indexes), and keeps knowing whether it
  * answers, so health never has to ask. The first attempt runs during startup, after the port is
  * open: health answers meanwhile, API routes are 503. A failed one is repeated every
  * {@value #INTERVAL_SECONDS} s; the service starts and stays up either way. "Down" until ready.
@@ -28,7 +28,7 @@ public class StoreProbe implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(StoreProbe.class);
 
     private final Store store;
-    private final SqliteCopy copy;
+    private final StoreSetup setup;
     private final UniverseStateRepository repository;
     private final UniverseResetWatcher watcher;
     private final boolean resetWatch;
@@ -36,10 +36,10 @@ public class StoreProbe implements ApplicationRunner {
     private volatile boolean up;
     private boolean failing;
 
-    public StoreProbe(Store store, SqliteCopy copy, UniverseStateRepository repository, UniverseResetWatcher watcher,
+    public StoreProbe(Store store, StoreSetup setup, UniverseStateRepository repository, UniverseResetWatcher watcher,
                       @Value("${navigation.reset-watch.enabled:true}") boolean resetWatch) {
         this.store = store;
-        this.copy = copy;
+        this.setup = setup;
         this.repository = repository;
         this.watcher = watcher;
         this.resetWatch = resetWatch;
@@ -73,7 +73,7 @@ public class StoreProbe implements ApplicationRunner {
             if (store.ready()) {
                 repository.resetDate();
             } else {
-                copy.prepare();
+                setup.prepare();
                 store.open();
                 if (resetWatch) {
                     watcher.poll();   // the poll at startup found the store not ready
