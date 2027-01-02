@@ -6,7 +6,6 @@ import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.introspection.TestCenter;
 import de.vnm.navigation.client.SpaceTradersClient;
 import de.vnm.navigation.repository.WaypointRepository;
-import de.vnm.navigation.service.MarketService;
 import de.vnm.navigation.service.WaypointService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -57,7 +56,6 @@ class NavigationCacheIntegrationTest {
     @MockitoSpyBean WaypointRepository waypointRepository;
 
     @Autowired WaypointService waypointService;
-    @Autowired MarketService marketService;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper objectMapper;
 
@@ -65,7 +63,6 @@ class NavigationCacheIntegrationTest {
     void emptyTheCache() {
         jdbc.execute("DELETE FROM waypoints");
         jdbc.execute("DELETE FROM system_fetches");
-        jdbc.execute("DELETE FROM markets");
         jdbc.execute("DELETE FROM shipyards");
         jdbc.execute("DELETE FROM systems");
         jdbc.execute("DELETE FROM system_connections");
@@ -79,7 +76,7 @@ class NavigationCacheIntegrationTest {
         List<String> tables = jdbc.queryForList(
                 "SELECT name FROM sqlite_master WHERE type = 'table'", String.class);
 
-        assertThat(tables).contains("waypoints", "markets", "shipyards", "system_fetches",
+        assertThat(tables).contains("waypoints", "shipyards", "system_fetches",
                 "systems", "system_connections");
     }
 
@@ -143,21 +140,6 @@ class NavigationCacheIntegrationTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         assertThat(cachedSymbols()).containsExactly("X1-FQ86-A1", "X1-FQ86-B2");
-    }
-
-    @Test
-    void marketRowsSurviveARoundTripThroughSqlite() throws Exception {
-        JsonNode upstream = objectMapper.readTree("""
-                {"symbol":"X1-FQ86-A1","tradeGoods":[{"symbol":"FUEL","purchasePrice":100}]}""");
-        when(spaceTradersClient.fetchMarket(SYSTEM, "X1-FQ86-A1", SESSION_HEADER))
-                .thenReturn(upstream);
-
-        marketService.get("X1-FQ86-A1", OPERATOR, false, SESSION_HEADER);
-        reset(spaceTradersClient);
-        JsonNode fromCache = marketService.get("X1-FQ86-A1", null, false, null).data();
-
-        assertThat(fromCache.path("tradeGoods").get(0).path("purchasePrice").asInt()).isEqualTo(100);
-        verifyNoInteractions(spaceTradersClient);
     }
 
     /**

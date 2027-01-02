@@ -2,7 +2,7 @@
 
 A read-through cache for the parts of the SpaceTraders universe that barely change.
 
-Waypoints, shipyards and markets are read constantly — by the browser UI drawing a system
+Waypoints and shipyards are read constantly — by the browser UI drawing a system
 map, and by the autopilot planning routes — but SpaceTraders enforces a rate budget the
 whole fleet shares through **st-gateway**. Spending that budget re-fetching a waypoint
 whose coordinates have not moved since the universe was generated is the problem this
@@ -15,8 +15,7 @@ Two consequences follow from that, and they explain most of the design:
   read a known waypoint anonymously. Only a *live fetch* needs a signed-in caller, and only
   an explicit *refresh* needs the `universe:refresh` scope (the construction refresh also takes `fleet:control`).
 - **Nothing expires by default.** Waypoints and shipyards are kept until a caller
-  explicitly asks for a refresh. Markets are the exception: prices move, so they carry a
-  short TTL.
+  explicitly asks for a refresh. Market prices are not here: market-service owns them.
 
 Java 21 / Spring Boot 3 / SQLite. Rewritten from an earlier Kotlin/Ktor/MongoDB service.
 
@@ -31,7 +30,7 @@ flowchart LR
     MCP["MCP server"]
 
     NAV["<b>navigation-service</b><br/>Spring Boot 3, port 8080"]
-    DB[("SQLite<br/>waypoints, markets,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints, construction_sites")]
+    DB[("SQLite<br/>waypoints,<br/>shipyards, system_fetches,<br/>systems, system_connections,<br/>gate_waypoints, construction_sites")]
     GW["st-gateway<br/>shared rate budget"]
     ST["SpaceTraders API v2"]
     AUTH["auth-service<br/>POST /auth/v1/introspect"]
@@ -92,7 +91,6 @@ flowchart TD
 |-----------|--------------------------------------------------|------------------------------------------|
 | Waypoint  | it exists                                        | `forceRefresh=true` or the refresh route |
 | Shipyard  | it exists                                        | `forceRefresh=true` or the refresh route |
-| Market    | it exists **and**, for a signed-in caller, is younger than the market TTL (a visitor is served the stored row at any age) | the TTL expiring, or an explicit refresh |
 | System listing | a *complete* walk of that system is recorded | `forceRefresh=true` or the refresh route |
 
 ### Why a system listing is special
@@ -198,9 +196,9 @@ Every handler declares what it needs, on the handler method, in the fleet's voca
 
 | Route | Declaration | No `Authorization` header | Bearer token presented |
 |-------|-------------|---------------------------|------------------------|
-| `GET /api/navigation/v1/…` (the 4 live-capable reads; the construction read is store only) | `@AllowPublic` | visitor; the stored row whatever its age (a market row past its TTL too), a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
+| `GET /api/navigation/v1/…` (the 3 live-capable reads; the construction read is store only) | `@AllowPublic` | visitor; the stored row whatever its age, a miss is `401`; auth-service **not** asked | auth-service asked; the verified session may live-fetch on a miss |
 | `GET /api/navigation/v1/systems` | `@AllowPublic` | visitor and session alike: the store only, never `401`, never a call to SpaceTraders (CLAUDE.md invariant 15); auth-service **not** asked | same answer |
-| `POST /api/navigation/v1/…/refresh` (the 4 refreshes) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
+| `POST /api/navigation/v1/…/refresh` (3 refreshes) and `POST /api/navigation/v1/systems/{systemSymbol}/gate/refresh` | `@RequireScope("universe:refresh")` | `401` | auth-service asked; `403` without the scope |
 | `POST /api/navigation/v1/waypoints/{symbol}/construction/refresh` | `@RequireScope({"universe:refresh", "fleet:control"})` | `401` | auth-service asked; `403` with neither scope |
 | `POST /api/navigation/v1/universe/observations` | `@RequireScope("fleet:control")` | `401` | auth-service asked; `403` without the scope |
 | `GET /health`, `GET /api/navigation/health` | `@IgnoreCredentials` | answers | header never read, auth-service never asked |
@@ -293,7 +291,6 @@ fetches answer `504`.
 | `SQLITE_DB_PATH`      | `./data/navigation.db`  | SQLite file. Parent directory is created if missing.    |
 | `SERVER_PORT`         | `8080`                  | HTTP port.                                              |
 | `ST_GATEWAY_URL`      | `http://localhost:3002` | st-gateway base URL; `/proxy` is appended.              |
-| `MARKET_CACHE_TTL`    | `60s`                   | Market cache lifetime for a signed-in caller (older: live fetch). A visitor is served the stored row at any age. `0s` disables market caching. |
 | `CORS_ALLOWED_ORIGIN` | `http://localhost:3000` | Comma-separated browser origins allowed on `/api/**`.   |
 | `navigation.reset-watch.enabled` | `true` | Tests only (a property, not an environment variable): `false` switches the 60 s universe reset poll off. Never set it in a deployment. |
 | `AUTH_INTROSPECTION_URL` | —                    | **Required.** The **full** introspection endpoint, `/auth/v1/introspect` included, POSTed to verbatim — never a base URL. It must end in `/introspect`: the universe reset check reads the sibling `/status`, and any other URL refuses to start. Production: `http://localhost:3005/auth/v1/introspect`. |
@@ -353,17 +350,13 @@ committed as [`openapi.json`](openapi.json); see [OpenAPI spec](#openapi-spec).
 | `POST` | `/api/navigation/v1/universe/observations`             | `fleet:control`. Stores what a scan, chart or construction supply call answered (body `{kind: scan-systems\|scan-waypoints\|chart\|construction-supply, data, receivedAt}`, answer 204); see [Observations](#observations). |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/construction`   | The stored construction site; see [Construction sites](#construction-sites). |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/construction/refresh` | `universe:refresh` or `fleet:control` (meta#589: automation-service re-reads the site it has ships on). One game call. |
-| `GET`  | `/api/navigation/v1/waypoints/{symbol}/market`         | Market data. TTL applies to a signed-in caller; a visitor is served the stored row. |
-| `POST` | `/api/navigation/v1/waypoints/{symbol}/market/refresh` | Re-fetch market data.                          |
 | `GET`  | `/api/navigation/v1/waypoints/{symbol}/shipyard`       | Shipyard data.                                 |
 | `POST` | `/api/navigation/v1/waypoints/{symbol}/shipyard/refresh` | Re-fetch shipyard data.                      |
 
-The market and shipyard routes answer with `X-Read-At` (meta#518, meta#480): the instant the body was read from the game, the stored
+The shipyard routes answer with `X-Read-At` (meta#518): the instant the body was read from the game, the stored
 row's time or now for a live read, for visitors too. It is absent if the stored time is unreadable.
 
-The game sends prices (`tradeGoods`) only while a ship of ours is there. A market answer without them never replaces
-a stored one with them (meta#480): the caller gets the live answer, the row keeps its prices and their time.
-So until a ship reads that market again, each signed-in read after the TTL is a game call.
+Market data is market-service's (`/api/market/v1`, meta#480); this service has no market route and no market table.
 
 ### Observations
 
@@ -456,7 +449,7 @@ output is the same bytes on Windows and Linux: keys sorted
 (`OpenApiConfig`), LF line endings with a trailing newline (`.gitattributes` keeps a
 Windows checkout LF too).
 
-The 200 bodies of the waypoint, system-listing, market and shipyard routes (refresh POSTs
+The 200 bodies of the waypoint, system-listing and shipyard routes (refresh POSTs
 included) are typed `application/json` models from `api/schema`, open
 (`additionalProperties: true`) and documentation only: the routes still pass the upstream
 object through unchanged. `OpenApiBodiesTest` fails if one of them goes back to free-form.
@@ -476,7 +469,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
 - **A game reset empties the store, with a lag (meta#309).** The service reads auth-service's public
   `/auth/v1/status` (derived from `AUTH_INTROSPECTION_URL`, which must end in `/introspect`) at startup and
   every 60 s, with a 2 s timeout, and compares its `resetDate` with the one in `universe_state`. A newer date
-  drops waypoints, markets, shipyards, construction sites, systems, system walks, gate connections and gate waypoints in one transaction, and
+  drops waypoints, shipyards, construction sites, systems, system walks, gate connections and gate waypoints in one transaction, and
   logs one `Universe reset seen` line; the next walk refills them from the game, so the refill costs the usual
   first-walk calls again (nothing else is spent: the check never calls the game). Limits: detection lags
   auth-service's own (up to 1 h near a predicted reset, up to 24 h otherwise); the date moves only after
@@ -507,7 +500,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   from before `system_fetches` existed has waypoint rows but no markers, so the first
   listing per system after upgrading re-walks that system once. This is correct, just not
   free.
-- **`markets` and `shipyards` are never evicted.** Nothing prunes rows; the file grows with
+- **`shipyards` are never evicted.** Nothing prunes rows; the file grows with
   the number of distinct waypoints ever visited.
 - **The container runs as root** and writes to a root-owned volume. Changing this needs a
   coordinated `chown` of existing deployment volumes, so it has not been done.
@@ -525,7 +518,7 @@ the regenerated file in the same PR. Pushes to main also sync it to meta's
   the caller's Clerk session forwarded so the gateway can pick the lane.
 - **SpaceTraders API** — `GET /systems/{system}/waypoints/{waypoint}`,
   `GET /systems/{system}/waypoints` (paginated, 20 per page),
-  plus the `/market` and `/shipyard` sub-resources.
+  plus the `/shipyard` sub-resource.
   [Docs](https://spacetraders.stoplight.io/docs/spacetraders/11f2735b75b02-space-traders-api).
 
 Contributing to this service? See [CLAUDE.md](CLAUDE.md) for the module map, invariants and

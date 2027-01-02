@@ -63,7 +63,7 @@ class VisitorAccessIntegrationTest {
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "markets", "shipyards", "system_fetches", "systems",
+        for (String table : List.of("waypoints", "shipyards", "system_fetches", "systems",
                 "system_connections")) {
             jdbc.execute("DELETE FROM " + table);
         }
@@ -94,21 +94,13 @@ class VisitorAccessIntegrationTest {
     }
 
     @Test
-    void aFreshMarketRow_isServedToAVisitor() throws Exception {
-        storeLocation("markets", Instant.now().minusSeconds(5));
-
-        mvc.perform(MockMvcRequestBuilders.get(BASE + "/waypoints/" + SYMBOL + "/market")).andExpect(status().isOk());
-
-        verifyNoInteractions(spaceTradersClient);
-    }
-
-    /** Regression: a market row past its 60 s TTL answered a visitor 401 although the row existed. */
-    @Test
-    void aMarketRowPastItsTtl_isServedToAVisitorWithNoGameCall() throws Exception {
-        storeLocation("markets", Instant.now().minusSeconds(3600));
-
-        mvc.perform(MockMvcRequestBuilders.get(BASE + "/waypoints/" + SYMBOL + "/market"))
-           .andExpect(status().isOk()).andExpect(jsonPath("$.symbol").value(SYMBOL));
+    void theMarketRoutesAreGone_forAVisitorAndForAnOperator() throws Exception {
+        String market = BASE + "/waypoints/" + SYMBOL + "/market";
+        mvc.perform(MockMvcRequestBuilders.get(market)).andExpect(status().isNotFound());
+        mvc.perform(MockMvcRequestBuilders.get(market).header("Authorization", TestCenter.OPERATOR_BEARER))
+           .andExpect(status().isNotFound());
+        mvc.perform(MockMvcRequestBuilders.post(market + "/refresh").header("Authorization", TestCenter.OPERATOR_BEARER))
+           .andExpect(status().isNotFound());
 
         verifyNoInteractions(spaceTradersClient);
     }
@@ -132,7 +124,7 @@ class VisitorAccessIntegrationTest {
     @Test
     void aMissIsA401ForAVisitor_withNoGameCall() throws Exception {
         for (String path : List.of("/waypoints/" + SYMBOL, "/systems/" + SYSTEM + "/waypoints",
-                "/waypoints/" + SYMBOL + "/market", "/waypoints/" + SYMBOL + "/shipyard")) {
+                "/waypoints/" + SYMBOL + "/shipyard")) {
             mvc.perform(MockMvcRequestBuilders.get(BASE + path)).andExpect(status().isUnauthorized());
         }
 
@@ -143,12 +135,11 @@ class VisitorAccessIntegrationTest {
     @Test
     void forceRefreshByAVisitor_is401_withNoGameCall() throws Exception {
         storeWaypoint(SYMBOL);
-        storeLocation("markets", Instant.now());
         storeLocation("shipyards", Instant.now());
         jdbc.update("INSERT INTO system_fetches (system_symbol, fetched_at) VALUES (?, ?)", SYSTEM, Instant.now().toString());
 
         for (String path : List.of("/waypoints/" + SYMBOL, "/systems/" + SYSTEM + "/waypoints",
-                "/waypoints/" + SYMBOL + "/market", "/waypoints/" + SYMBOL + "/shipyard")) {
+                "/waypoints/" + SYMBOL + "/shipyard")) {
             mvc.perform(MockMvcRequestBuilders.get(BASE + path).param("forceRefresh", "true"))
                .andExpect(status().isUnauthorized());
         }
@@ -161,7 +152,7 @@ class VisitorAccessIntegrationTest {
     @Test
     void everyWriteOperationInTheSpec_refusesWithoutASession_andNeverReachesTheGame() throws Exception {
         List<String[]> writes = writeOperations();
-        assertThat(writes).hasSizeGreaterThanOrEqualTo(4);   // the four /refresh POSTs today
+        assertThat(writes).hasSizeGreaterThanOrEqualTo(4);   // more than this today
 
         for (String[] write : writes) {
             String method = write[0];

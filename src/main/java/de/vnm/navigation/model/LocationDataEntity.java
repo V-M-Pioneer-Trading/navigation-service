@@ -2,7 +2,7 @@ package de.vnm.navigation.model;
 
 /**
  * Database row for a cached SpaceTraders resource keyed by waypoint symbol
- * (market or shipyard data) — schema-agnostic storage, same shape as {@link WaypointEntity}
+ * (shipyard or construction data) — schema-agnostic storage, same shape as {@link WaypointEntity}
  * minus the coordinate/type columns those don't have.
  */
 public class LocationDataEntity {

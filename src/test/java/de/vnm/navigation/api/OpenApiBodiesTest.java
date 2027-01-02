@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Fails when a waypoint, system-waypoints, market or shipyard route declares a free-form
+ * Fails when a waypoint, system-waypoints or shipyard route declares a free-form
  * success body (meta#172). Reads {@code /api-docs} live from the whole application context, not
  * the committed {@code openapi.json}, so a stale file cannot mask a regression and
  * {@code ./gradlew test} runs it.
@@ -65,8 +65,6 @@ class OpenApiBodiesTest {
     private static final List<String> SYSTEMS_LEAVES = List.of(
             "data[].symbol", "data[].x", "data[].y", "data[].type", "data[].charted",
             "data[].connections[]", "total");
-    private static final List<String> MARKET_LEAVES = List.of(
-            "symbol", "tradeGoods[].symbol", "tradeGoods[].purchasePrice", "tradeGoods[].sellPrice");
     private static final List<String> SHIPYARD_LEAVES = List.of(
             "shipTypes[].type", "ships[].type", "ships[].purchasePrice");
 
@@ -83,8 +81,6 @@ class OpenApiBodiesTest {
         route("post /api/navigation/v1/systems/{systemSymbol}/gate/refresh", "GateRefreshResponse", List.of("outcome", "gate"));
         route("get /api/navigation/v1/waypoints/{symbol}/construction", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/construction/refresh", "ConstructionSiteResponse", CONSTRUCTION_LEAVES);
-        route("get /api/navigation/v1/waypoints/{symbol}/market", "Market", MARKET_LEAVES);
-        route("post /api/navigation/v1/waypoints/{symbol}/market/refresh", "Market", MARKET_LEAVES);
         route("get /api/navigation/v1/waypoints/{symbol}/shipyard", "Shipyard", SHIPYARD_LEAVES);
         route("post /api/navigation/v1/waypoints/{symbol}/shipyard/refresh", "Shipyard", SHIPYARD_LEAVES);
     }
@@ -105,9 +101,6 @@ class OpenApiBodiesTest {
             Map.entry("ConstructionSiteResponse", Set.of("symbol", "site")),
             Map.entry("ConstructionSite", Set.of("isComplete", "readAt", "materials")),
             Map.entry("ConstructionMaterial", Set.of("tradeSymbol", "required", "fulfilled")),
-            Map.entry("Market", Set.of("symbol")),
-            Map.entry("TradeGood", Set.of()),
-            Map.entry("MarketTradeGood", Set.of("symbol", "purchasePrice", "sellPrice")),
             Map.entry("Shipyard", Set.of()),
             Map.entry("ShipyardShipType", Set.of("type")),
             Map.entry("ShipyardShip", Set.of("type", "purchasePrice")));

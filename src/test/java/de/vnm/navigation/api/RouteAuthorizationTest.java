@@ -8,7 +8,6 @@ import de.vnm.navigation.introspection.TestCenter;
 import de.vnm.navigation.service.ConstructionService;
 import de.vnm.navigation.service.GateOutcome;
 import de.vnm.navigation.service.GateRereadResult;
-import de.vnm.navigation.service.MarketService;
 import de.vnm.navigation.service.ObservationService;
 import de.vnm.navigation.service.ShipyardService;
 import de.vnm.navigation.service.SystemService;
@@ -52,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * which route declares what, and what reaches the controller.
  */
 @WebMvcTest({WaypointController.class, SystemController.class, ObservationController.class,
-        ConstructionController.class, MarketController.class, ShipyardController.class})
+        ConstructionController.class, ShipyardController.class})
 @Import(GlobalExceptionHandler.class)
 class RouteAuthorizationTest {
 
@@ -68,7 +67,6 @@ class RouteAuthorizationTest {
     @MockitoBean SystemService systemService;
     @MockitoBean ObservationService observationService;
     @MockitoBean ConstructionService constructionService;
-    @MockitoBean MarketService marketService;
     @MockitoBean ShipyardService shipyardService;
 
     private static final String SYMBOL = "X1-FQ86-B29";
@@ -267,14 +265,13 @@ class RouteAuthorizationTest {
     @ValueSource(strings = {
             "/api/navigation/v1/waypoints/X1-FQ86-B29/refresh",
             "/api/navigation/v1/systems/X1-FQ86/waypoints/refresh",
-            "/api/navigation/v1/waypoints/X1-FQ86-B29/market/refresh",
             "/api/navigation/v1/waypoints/X1-FQ86-B29/shipyard/refresh",
             "/api/navigation/v1/systems/X1-FQ86/gate/refresh"})
     void otherRefreshes_withOnlyFleetControl_are403(String route) throws Exception {
         expectRejection(mockMvc.perform(post(route).header("Authorization", TestCenter.MACHINE_FLEET_CONTROL_BEARER)),
                 403, "this action requires a scope this session does not carry");
 
-        verifyNoInteractions(waypointService, marketService, shipyardService);
+        verifyNoInteractions(waypointService, shipyardService);
     }
 
     // ── the construction site (meta#520): public read; universe:refresh or fleet:control (meta#589) ─

@@ -11,8 +11,7 @@ import org.springframework.stereotype.Service;
  *
  * <h3>Cache policy</h3>
  * Same as waypoints: shipyard listings change rarely, so a cached row is served
- * indefinitely until the caller explicitly asks for a refresh — hence the {@code null}
- * TTL below, which means "never expires on its own".
+ * indefinitely until the caller explicitly asks for a refresh.
  */
 @Service
 public class ShipyardService extends CachedResourceService {
@@ -22,7 +21,7 @@ public class ShipyardService extends CachedResourceService {
     public ShipyardService(ShipyardRepository repository,
                            SpaceTradersClient spaceTradersClient,
                            ObjectMapper objectMapper) {
-        super(repository, objectMapper, "shipyard", null);
+        super(repository, objectMapper, "shipyard");
         this.spaceTradersClient = spaceTradersClient;
     }
 

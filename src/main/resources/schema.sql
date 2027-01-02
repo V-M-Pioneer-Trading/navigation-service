@@ -10,15 +10,6 @@ CREATE TABLE IF NOT EXISTS waypoints (
 
 CREATE INDEX IF NOT EXISTS idx_waypoints_system_symbol ON waypoints(system_symbol);
 
-CREATE TABLE IF NOT EXISTS markets (
-    symbol        TEXT NOT NULL PRIMARY KEY,
-    system_symbol TEXT NOT NULL,
-    raw_json      TEXT NOT NULL,
-    fetched_at    TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_markets_system_symbol ON markets(system_symbol);
-
 CREATE TABLE IF NOT EXISTS shipyards (
     symbol        TEXT NOT NULL PRIMARY KEY,
     system_symbol TEXT NOT NULL,
@@ -80,3 +71,7 @@ CREATE TABLE IF NOT EXISTS universe_state (
     reset_date TEXT NOT NULL,
     generation INTEGER NOT NULL
 );
+
+-- Market data moved to market-service (meta#480); a file from before still has the table. Kept
+-- last: a script that fails above has dropped nothing.
+DROP TABLE IF EXISTS markets;

@@ -33,7 +33,7 @@ import java.util.Map;
  * caller's Clerk session, relayed byte for byte on {@code Authorization}, and only once
  * auth-service has vouched for it. st-gateway establishes the caller's identity from the
  * same bytes for itself and derives the queue lane from it (auth-design.md decision 2), so
- * an operator's map and market lookups share the interactive lane with the rest of
+ * an operator's map and shipyard lookups share the interactive lane with the rest of
  * the dashboard instead of queueing behind autopilot traffic. Forwarding nothing —
  * which this client used to do — is the one way to break that silently: the gateway sees
  * an unidentified call and puts it in {@code background}, with no error anywhere.
@@ -147,12 +147,6 @@ public class SpaceTradersClient {
     public JsonNode fetchWaypoint(String systemSymbol, String waypointSymbol, String callerAuthorization) {
         return fetchOne("/systems/{system}/waypoints/{waypoint}",
                 "waypoint " + waypointSymbol, callerAuthorization, systemSymbol, waypointSymbol);
-    }
-
-    /** Fetch market data (imports/exports/prices) for a waypoint. */
-    public JsonNode fetchMarket(String systemSymbol, String waypointSymbol, String callerAuthorization) {
-        return fetchOne("/systems/{system}/waypoints/{waypoint}/market",
-                "market at " + waypointSymbol, callerAuthorization, systemSymbol, waypointSymbol);
     }
 
     /** Fetch shipyard data (ships for sale) for a waypoint. */

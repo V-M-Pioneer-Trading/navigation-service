@@ -1,7 +1,7 @@
 {
   "openapi": "3.0.1",
   "info": {
-    "description": "Read-through cache for SpaceTraders waypoint, market and shipyard data",
+    "description": "Read-through cache for SpaceTraders waypoint and shipyard data",
     "title": "navigation-service",
     "version": "v1"
   },
@@ -14,10 +14,6 @@
     {
       "description": "What a waypoint under construction still needs",
       "name": "Construction"
-    },
-    {
-      "description": "Market lookup and cache management",
-      "name": "Market"
     },
     {
       "description": "Shipyard lookup and cache management",
@@ -456,147 +452,6 @@
         ]
       }
     },
-    "/api/navigation/v1/waypoints/{symbol}/market": {
-      "get": {
-        "description": "Returns market data (imports/exports/exchange, prices). Serves from local cache if fetched within the last 60 seconds; fetches fresh from SpaceTraders otherwise. Use `forceRefresh=true` to always bypass the cache.",
-        "operationId": "getMarket",
-        "parameters": [
-          {
-            "description": "Waypoint symbol, e.g. X1-FQ86-B29",
-            "in": "path",
-            "name": "symbol",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Bypass cache and re-fetch from SpaceTraders",
-            "in": "query",
-            "name": "forceRefresh",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Market"
-                }
-              }
-            },
-            "description": "Market data",
-            "headers": {
-              "X-Read-At": {
-                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
-                "schema": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "style": "simple"
-              }
-            }
-          },
-          "400": {
-            "description": "Malformed waypoint symbol"
-          },
-          "401": {
-            "description": "Not cached and caller is anonymous, or auth-service says a presented token is not active"
-          },
-          "404": {
-            "description": "Waypoint has no marketplace"
-          },
-          "4XX": {
-            "description": "Any other status st-gateway sent, relayed with its own message and its Retry-After / X-RateLimit-* headers - 429 when the shared rate budget is spent, 401 when the injected agent token was rejected"
-          },
-          "502": {
-            "description": "st-gateway answered with something unreadable"
-          },
-          "503": {
-            "description": "auth-service could not verify a presented token (`the authentication service could not process this request`), or relayed from st-gateway: no SpaceTraders credential configured"
-          },
-          "504": {
-            "description": "st-gateway did not answer"
-          }
-        },
-        "summary": "Get market data for a waypoint",
-        "tags": [
-          "Market"
-        ]
-      }
-    },
-    "/api/navigation/v1/waypoints/{symbol}/market/refresh": {
-      "post": {
-        "description": "Force-fetches market data from SpaceTraders and updates the local cache.",
-        "operationId": "refreshMarket",
-        "parameters": [
-          {
-            "description": "Waypoint symbol, e.g. X1-FQ86-B29",
-            "in": "path",
-            "name": "symbol",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Market"
-                }
-              }
-            },
-            "description": "Updated market data",
-            "headers": {
-              "X-Read-At": {
-                "description": "When the body was read from the game (ISO 8601 instant): the stored row's time, or now for a live read. Absent if the stored time is unreadable.",
-                "schema": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "style": "simple"
-              }
-            }
-          },
-          "400": {
-            "description": "Malformed waypoint symbol"
-          },
-          "401": {
-            "description": "No bearer token, or auth-service says the presented one is not active"
-          },
-          "403": {
-            "description": "A verified session without the universe:refresh scope"
-          },
-          "404": {
-            "description": "Waypoint has no marketplace"
-          },
-          "4XX": {
-            "description": "Any other status st-gateway sent, relayed with its own message and its Retry-After / X-RateLimit-* headers - 429 when the shared rate budget is spent, 401 when the injected agent token was rejected"
-          },
-          "502": {
-            "description": "st-gateway answered with something unreadable"
-          },
-          "503": {
-            "description": "auth-service could not verify a presented token (`the authentication service could not process this request`), or relayed from st-gateway: no SpaceTraders credential configured"
-          },
-          "504": {
-            "description": "st-gateway did not answer"
-          }
-        },
-        "summary": "Refresh market data for a waypoint",
-        "tags": [
-          "Market"
-        ]
-      }
-    },
     "/api/navigation/v1/waypoints/{symbol}/refresh": {
       "post": {
         "description": "Force-fetches the waypoint from SpaceTraders and updates the local cache.",
@@ -986,77 +841,6 @@
         },
         "additionalProperties": true
       },
-      "Market": {
-        "required": [
-          "symbol"
-        ],
-        "type": "object",
-        "properties": {
-          "exchange": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TradeGood"
-            }
-          },
-          "exports": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TradeGood"
-            }
-          },
-          "imports": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TradeGood"
-            }
-          },
-          "symbol": {
-            "type": "string"
-          },
-          "tradeGoods": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/MarketTradeGood"
-            }
-          }
-        },
-        "additionalProperties": true
-      },
-      "MarketTradeGood": {
-        "required": [
-          "purchasePrice",
-          "sellPrice",
-          "symbol"
-        ],
-        "type": "object",
-        "properties": {
-          "activity": {
-            "type": "string"
-          },
-          "purchasePrice": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "sellPrice": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "supply": {
-            "type": "string"
-          },
-          "symbol": {
-            "type": "string"
-          },
-          "tradeVolume": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "type": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": true
-      },
       "Shipyard": {
         "type": "object",
         "properties": {
@@ -1139,21 +923,6 @@
           "total": {
             "type": "integer",
             "format": "int32"
-          }
-        },
-        "additionalProperties": true
-      },
-      "TradeGood": {
-        "type": "object",
-        "properties": {
-          "description": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "symbol": {
-            "type": "string"
           }
         },
         "additionalProperties": true

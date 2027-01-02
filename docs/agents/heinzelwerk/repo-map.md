@@ -4,11 +4,11 @@ Verified against 72459f3 2026-10-29.
 Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm/navigation/` below).
 
 ## Purpose
-- Read-through SQLite cache of SpaceTraders waypoint/market/shipyard data. `build.gradle.kts:10`
+- Read-through SQLite cache of SpaceTraders waypoint/shipyard data. `build.gradle.kts:10`
 
 ## Layout
 - Module map: `CLAUDE.md` "## Module map" (:24); layering api to service to {client, repository}, no controller-to-controller or service-to-service calls. `CLAUDE.md:54-62`
-- `src/main/java/de/vnm/navigation/api/`: `WaypointController`, `MarketController`, `ShipyardController`, `HealthController`
+- `src/main/java/de/vnm/navigation/api/`: `WaypointController`, `ShipyardController`, `HealthController`
 - `src/main/java/de/vnm/navigation/service/`: `WaypointService`, `CachedResourceService`, `LiveFetch`
 - `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java`: only upstream client
 - `src/main/java/de/vnm/navigation/introspection/`: `IntrospectionClient`, `src/main/java/de/vnm/navigation/introspection/web/Declarations.java`, `src/main/java/de/vnm/navigation/introspection/web/DeclarationAudit.java`; `src/main/java/de/vnm/navigation/auth/Scopes.java`; `src/main/java/de/vnm/navigation/config/` (`CorsConfig`, `IntrospectionConfig`)
@@ -16,13 +16,12 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - Tests `src/test/java/de/vnm/navigation/`; vendored fixtures `src/test/resources/`
 
 ## Entry points and auth
-- Routes under `/api/navigation/v1`. `src/main/java/de/vnm/navigation/api/WaypointController.java:33`, `src/main/java/de/vnm/navigation/api/MarketController.java:20`, `src/main/java/de/vnm/navigation/api/ShipyardController.java:20`
+- Routes under `/api/navigation/v1`. `src/main/java/de/vnm/navigation/api/WaypointController.java:33`, `src/main/java/de/vnm/navigation/api/ShipyardController.java:20`
 - `GET /waypoints/{symbol}?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/WaypointController.java:67-73`
 - `POST /waypoints/{symbol}/refresh` `@RequireScope(universe:refresh)` `src/main/java/de/vnm/navigation/api/WaypointController.java:103-104`
 - `GET /systems/{systemSymbol}/waypoints?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/WaypointController.java:142-148`
 - `POST /systems/{systemSymbol}/waypoints/refresh` scope `universe:refresh` `src/main/java/de/vnm/navigation/api/WaypointController.java:177-178`
 - `POST /systems/{systemSymbol}/gate/refresh` scope `universe:refresh`, the operator's gate re-read: 2 game calls at most `src/main/java/de/vnm/navigation/api/WaypointController.java:229`, `src/main/java/de/vnm/navigation/service/SystemCharting.java:290`
-- `GET /waypoints/{symbol}/market?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/MarketController.java:53-59`; `POST .../market/refresh` `src/main/java/de/vnm/navigation/api/MarketController.java:88-89`
 - `GET /waypoints/{symbol}/shipyard?forceRefresh` `@AllowPublic` `src/main/java/de/vnm/navigation/api/ShipyardController.java:52-58`; `POST .../shipyard/refresh` `src/main/java/de/vnm/navigation/api/ShipyardController.java:87-88`
 - Scope literal `universe:refresh`. `src/main/java/de/vnm/navigation/auth/Scopes.java:12`
 - Auth: one POST to auth-service per request, 1 s timeout, no redirects. `src/main/java/de/vnm/navigation/introspection/IntrospectionClient.java:49,66-69`; no retry, no cache `CLAUDE.md:34`
@@ -32,9 +31,9 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 - `@IgnoreCredentials` `GET /health` and `GET /api/navigation/health`. `src/main/java/de/vnm/navigation/api/HealthController.java:21-22`
 - Springdoc `/api-docs` + Swagger UI, `BasicErrorController`, CORS preflight: credentials ignored. `src/main/java/de/vnm/navigation/introspection/web/Declarations.java:31-52,181-189`
 - Spring OPTIONS responder is `ignore` only when every handler on the path ignores credentials, otherwise `none` (a presented token is verified; a bad one 401s). `src/main/java/de/vnm/navigation/introspection/web/Declarations.java:40-45,88-89,188-189`
-- Anonymous `@AllowPublic` reads serve any stored row whatever its age (meta#199; the market TTL bounds only signed-in callers, and `MARKET_CACHE_TTL=0s` keeps no hit); no row, or `forceRefresh=true`, is 401 before any fetch. `src/main/java/de/vnm/navigation/service/LiveFetch.java:20-25`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:70-107`
+- Anonymous `@AllowPublic` reads serve any stored row whatever its age (meta#199); no row, or `forceRefresh=true`, is 401 before any fetch. `src/main/java/de/vnm/navigation/service/LiveFetch.java:20-25`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java`
 - Bad token 401, unverifiable 503, never anonymous. `CLAUDE.md:111-115`
-- ANY verified session, no scope, can force upstream fetch: `GET ?forceRefresh=true` or any cache miss only calls `requireSession`; so `universe:refresh` guards only the POST routes, not upstream fan-out (including the up-to-500-page system walk). `src/main/java/de/vnm/navigation/service/WaypointService.java:103,151`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java:70-78`
+- ANY verified session, no scope, can force upstream fetch: `GET ?forceRefresh=true` or any cache miss only calls `requireSession`; so `universe:refresh` guards only the POST routes, not upstream fan-out (including the up-to-500-page system walk). `src/main/java/de/vnm/navigation/service/WaypointService.java:103,151`, `src/main/java/de/vnm/navigation/service/CachedResourceService.java`
 
 ## Money paths
 - No game credits, no paid API. Only upstream is st-gateway GETs on the shared rate budget. `src/main/java/de/vnm/navigation/client/SpaceTradersClient.java:147-221`; `src/main/java/de/vnm/navigation/auth/Scopes.java:6-11`
@@ -52,7 +51,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 
 ## Persistence
 - SQLite, Hikari pool 1. `src/main/resources/application.properties:5-9`
-- Tables `waypoints`, `markets`, `shipyards`, `system_fetches`. `src/main/resources/schema.sql:1,13,22,34`
+- Tables `waypoints`, `shipyards`, `system_fetches`. `src/main/resources/schema.sql:1,13,33`
 - No migration tool: `schema.sql` runs every startup (`mode=always`) and must stay `IF NOT EXISTS` additive. `src/main/resources/application.properties:13`, `CLAUDE.md:301-302`
 - DB directory created by a listener added in main, not a bean. `src/main/java/de/vnm/navigation/NavigationServiceApplication.java:14`
 - The "data/" dir (SQLite default "./data/navigation.db") is git-ignored (`.gitignore:39`, `src/main/resources/application.properties:5`)
@@ -60,7 +59,7 @@ Java under `src/main/java/de/vnm/navigation/` (abbreviated `src/main/java/de/vnm
 ## Build, test, run
 - `./gradlew test | build | bootRun (8080) | openapi`; `docker build -t navigation-service .` `CLAUDE.md:8-16`
 - Java 21. `build.gradle.kts:12-15`
-- Defaults `SQLITE_DB_PATH ./data/navigation.db`, `ST_GATEWAY_URL` localhost:3002, `MARKET_CACHE_TTL` 60s, `CORS_ALLOWED_ORIGIN` localhost:3000, `SERVER_PORT` 8080. `src/main/resources/application.properties:5,18,23,47,51`
+- Defaults `SQLITE_DB_PATH ./data/navigation.db`, `ST_GATEWAY_URL` localhost:3002, `CORS_ALLOWED_ORIGIN` localhost:3000, `SERVER_PORT` 8080. `src/main/resources/application.properties:5,18,23,47,51`
 - `openapi` task excluded from `test`. `build.gradle.kts:39-43`
 - Lint/format/static analysis: none. `build.gradle.kts:1-66`
 

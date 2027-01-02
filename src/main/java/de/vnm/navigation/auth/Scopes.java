@@ -4,7 +4,7 @@ package de.vnm.navigation.auth;
 public final class Scopes {
 
     /**
-     * May force a live re-fetch of universe data (waypoints, markets, shipyards). This
+     * May force a live re-fetch of universe data (waypoints, shipyards). This
      * spends the fleet's shared rate budget on the fleet's own credential, but moves no
      * ship and no credits — a lower-trust grant than {@code fleet:control}, and deliberately
      * not implied by it (auth-design.md decision 20).

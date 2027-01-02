@@ -7,7 +7,7 @@ plugins {
 
 group = "de.vnm"
 version = "0.0.1"
-description = "Read-through cache for SpaceTraders waypoint, market and shipyard data"
+description = "Read-through cache for SpaceTraders waypoint and shipyard data"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21

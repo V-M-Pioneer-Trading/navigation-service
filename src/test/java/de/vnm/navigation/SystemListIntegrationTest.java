@@ -192,7 +192,7 @@ class SystemListIntegrationTest {
         jdbc.execute("DROP TABLE system_connections");   // a file from before this ticket
         schema.execute(dataSource);
         assertThat(jdbc.queryForList("SELECT name FROM sqlite_master WHERE type = 'table'", String.class))
-                .contains("waypoints", "markets", "shipyards", "system_fetches", "systems", "system_connections");
+                .contains("waypoints", "shipyards", "system_fetches", "systems", "system_connections");
         assertThat(read(false)).isEqualTo("{\"data\":[],\"total\":0}");
     }
 
