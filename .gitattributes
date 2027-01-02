@@ -6,3 +6,5 @@ src/test/resources/introspection/introspection.json -text
 # git diff. eol=lf keeps a Windows checkout (core.autocrlf=true) byte-identical to what
 # the generator writes, so regenerating there never shows a whole-file line-ending change.
 openapi.json text eol=lf
+# Recorded answers of the SQLite version, compared byte for byte.
+src/test/resources/copy/answers-before.txt -text

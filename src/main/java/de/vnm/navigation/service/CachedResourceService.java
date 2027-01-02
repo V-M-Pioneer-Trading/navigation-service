@@ -76,12 +76,11 @@ public abstract class CachedResourceService {
         LiveFetch.requireSession(session, context);
         // Concurrent misses for one symbol share one upstream call and one upsert.
         return flight.run(waypointSymbol, () -> {
-            if (!forceRefresh) {
-                // A flight that finished just before this one was elected has stored the row.
-                Optional<LocationDataEntity> stored = repository.findBySymbol(waypointSymbol);
-                if (stored.isPresent()) {
-                    return stored(stored.get(), context);
-                }
+            // Also on forceRefresh: a store that is away is found out before the game call, not after it.
+            // Otherwise: a flight that finished just before this one was elected has stored the row.
+            Optional<LocationDataEntity> stored = repository.findBySymbol(waypointSymbol);
+            if (!forceRefresh && stored.isPresent()) {
+                return stored(stored.get(), context);
             }
             log.debug("Cache miss for {} — fetching from SpaceTraders", context);
             JsonNode data = fetchUpstream(systemSymbol, waypointSymbol, callerAuthorization);

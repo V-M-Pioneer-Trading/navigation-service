@@ -11,7 +11,6 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import java.nio.file.Path;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,8 +26,6 @@ class LogLinesTest {
 
     @DynamicPropertySource
     static void environment(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:"
-                + Path.of("build", "tmp", "log-lines-" + System.nanoTime() + ".db").toAbsolutePath());
         TestCenter.register(registry);
     }
 

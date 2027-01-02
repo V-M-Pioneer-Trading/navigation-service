@@ -14,8 +14,8 @@ import java.util.function.Supplier;
  * after completion starts a new flight. A failure is rethrown, as the same instance, to the
  * leader and every follower, and leaves nothing behind.
  *
- * <p>Never call {@link #run} inside a transaction: the Hikari pool has one connection, and a
- * follower holding it while it waits would starve the leader's upsert.
+ * <p>Never call {@link #run} inside a {@code Store.write}: a follower holding the write lock while
+ * it waits would starve the leader's upsert.
  */
 final class SingleFlight<T> {
 

@@ -72,6 +72,3 @@ CREATE TABLE IF NOT EXISTS universe_state (
     generation INTEGER NOT NULL
 );
 
--- Market data moved to market-service (meta#480); a file from before still has the table. Kept
--- last: a script that fails above has dropped nothing.
-DROP TABLE IF EXISTS markets;

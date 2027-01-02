@@ -6,6 +6,7 @@ import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.client.SpaceTradersClient;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.repository.Store;
 import de.vnm.navigation.repository.SystemCacheRepository;
 import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.UniverseStateRepository;
@@ -14,8 +15,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -65,7 +64,7 @@ public class WaypointService {
     /** The operator's gate re-reads, one flight per system (meta#351); key `<system>#gate`. */
     private final SingleFlight<GateRereadResult> gateFlights = new SingleFlight<>();
     private final SystemRepository systems;
-    private final TransactionTemplate transaction;
+    private final Store store;
 
     public WaypointService(WaypointRepository repository,
                            SystemCacheRepository systemCache,
@@ -73,8 +72,8 @@ public class WaypointService {
                            SystemRepository systems,
                            UniverseStateRepository universe,
                            ObjectMapper objectMapper,
-                           PlatformTransactionManager transactionManager) {
-        this.transaction = new TransactionTemplate(transactionManager);
+                           Store store) {
+        this.store = store;
         this.repository = repository;
         this.systemCache = systemCache;
         this.universe = universe;
@@ -116,12 +115,11 @@ public class WaypointService {
         walks.awaitLive(systemSymbol + REFRESH_SUFFIX);
         // Concurrent misses for one symbol share one upstream call, mapping and upsert.
         return flight.run(symbol, () -> {
-            if (!forceRefresh) {
-                // A flight that finished just before this one was elected has stored the row.
-                Optional<WaypointEntity> stored = repository.findBySymbol(symbol);
-                if (stored.isPresent()) {
-                    return json.read(stored.get().getRawJson(), context);
-                }
+            // Also on forceRefresh: a store that is away is found out before the game call, not after it.
+            // Otherwise: a flight that finished just before this one was elected has stored the row.
+            Optional<WaypointEntity> stored = repository.findBySymbol(symbol);
+            if (!forceRefresh && stored.isPresent()) {
+                return json.read(stored.get().getRawJson(), context);
             }
             log.debug("Cache miss for {} — fetching from SpaceTraders", context);
             JsonNode data = spaceTradersClient.fetchWaypoint(systemSymbol, symbol, callerAuthorization);
@@ -199,7 +197,7 @@ public class WaypointService {
             if (chart != null) {
                 chart.readAround(fetched);
             }
-            transaction.executeWithoutResult(status -> {
+            store.write(() -> {
                 if (universe.generation() != generation) {
                     // A reset was seen while this walk read the game (meta#309): these rows are of
                     // the old universe, so nothing is stored and the next walk reads again.
@@ -207,7 +205,7 @@ public class WaypointService {
                     return;
                 }
                 repository.deleteBySystemSymbol(systemSymbol);
-                rows.forEach(repository::upsert);
+                repository.upsertAll(rows);
                 systemCache.markComplete(systemSymbol);
                 if (chart != null) {
                     chart.write();
@@ -258,7 +256,7 @@ public class WaypointService {
             SystemCharting.GateReread read = charting.rereadGate(systemSymbol, gate, callerAuthorization);
             WaypointEntity row = read.waypoint() == null ? null : toEntity(read.waypoint());   // map before writing
             if (row != null) {
-                transaction.executeWithoutResult(status -> {
+                store.write(() -> {
                     if (universe.generation() != generation) {
                         log.info("Not storing the {}: the universe was reset during its read", context);
                         throw new ApiException(HttpStatus.CONFLICT,

@@ -1,5 +1,9 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -14,7 +18,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -26,8 +29,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -51,15 +52,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @AutoConfigureMockMvc
 class GateRereadIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String AUTH = TestCenter.OPERATOR_BEARER;
     private static final String SYSTEM = "X1-AA11";
     private static final String GATE = "X1-AA11-I1";
     private static final String URL = "/api/navigation/v1/systems/" + SYSTEM + "/gate/refresh";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -68,16 +68,15 @@ class GateRereadIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
     @Autowired UniverseStateRepository universe;
 
     private GatedFetch gated;
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections", "gate_waypoints")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
         reset(client);
     }
 
@@ -107,9 +106,9 @@ class GateRereadIntegrationTest {
         assertThat(connections(SYSTEM)).containsExactly("X1-F100", "X1-F200");
         assertThat(gateRow("X1-F100")).isEqualTo("X1-F100-G1");
         assertThat(gateRow("X1-F200")).isEqualTo("X1-F200-G1");
-        assertThat(count("waypoints WHERE symbol = '" + GATE + "'")).isEqualTo(1);
-        assertThat(count("system_fetches")).isZero();
-        assertThat(count("systems")).isZero();   // no own record, no far-end record
+        assertThat(countWaypoint(GATE)).isEqualTo(1);
+        assertThat(TestStore.walked(store).size()).isZero();
+        assertThat(TestStore.records(store)).isZero();   // no own record, no far-end record
     }
 
     // ── 2: uncharted, under construction: 1 call ───────────────────────────────────────────
@@ -126,7 +125,7 @@ class GateRereadIntegrationTest {
         verify(client, times(1)).fetchWaypoint(SYSTEM, GATE, AUTH);
         verifyNoMoreInteractions(client);
         assertThat(connections(SYSTEM)).containsExactly("X1-OLD1");
-        assertThat(count("waypoints WHERE symbol = '" + GATE + "'")).isEqualTo(1);   // what the game said is stored
+        assertThat(countWaypoint(GATE)).isEqualTo(1);   // what the game said is stored
     }
 
     @Test
@@ -152,7 +151,7 @@ class GateRereadIntegrationTest {
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(body(response).toString()).isEqualTo("{\"outcome\":\"NO_GATE\",\"gate\":null}");
         verifyNoInteractions(client);
-        assertThat(count("waypoints")).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
@@ -166,16 +165,14 @@ class GateRereadIntegrationTest {
         verify(client, times(1)).fetchWaypoint(SYSTEM, GATE, AUTH);
         verify(client, times(1)).fetchJumpGate(SYSTEM, GATE, AUTH);
         verifyNoMoreInteractions(client);
-        assertThat(count("waypoints WHERE symbol = '" + GATE + "'")).isEqualTo(1);
-        assertThat(count("system_fetches")).isZero();
+        assertThat(countWaypoint(GATE)).isEqualTo(1);
+        assertThat(TestStore.walked(store).size()).isZero();
     }
 
     @Test
     void aGateThatIsOnlyAStoredJumpGateWaypointIsFoundToo() throws Exception {
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
-                + "VALUES ('X1-AA11-I2', 'X1-AA11', 'JUMP_GATE', 0, 0, '{}', '2026-01-01T00:00:00Z')");
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) "
-                + "VALUES ('X1-AA11-I3', 'X1-AA11', 'JUMP_GATE', 0, 0, '{}', '2026-01-01T00:00:00Z')");
+        storeJumpGate("X1-AA11-I2");
+        storeJumpGate("X1-AA11-I3");
         when(client.fetchWaypoint(SYSTEM, "X1-AA11-I2", AUTH)).thenReturn(gateWaypoint("X1-AA11-I2", false, false));
         gateAnswers("X1-AA11-I2", "X1-F100-G1");
 
@@ -196,7 +193,7 @@ class GateRereadIntegrationTest {
 
         verify(client, times(1)).fetchWaypoint(SYSTEM, GATE, AUTH);
         verifyNoMoreInteractions(client);
-        assertThat(count("waypoints")).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     // ── 4: failures: nothing stored, nothing retried ───────────────────────────────────────
@@ -218,7 +215,7 @@ class GateRereadIntegrationTest {
             verify(client, times(1)).fetchJumpGate(SYSTEM, GATE, AUTH);
             verifyNoMoreInteractions(client);
             assertThat(connections(SYSTEM)).containsExactly("X1-OLD1");
-            assertThat(count("waypoints")).isZero();
+            assertThat(TestStore.waypoints(store)).isZero();
         }
     }
 
@@ -235,7 +232,7 @@ class GateRereadIntegrationTest {
             verify(client, times(1)).fetchWaypoint(SYSTEM, GATE, AUTH);   // no second attempt
             verifyNoMoreInteractions(client);
             assertThat(connections(SYSTEM)).containsExactly("X1-OLD1");
-            assertThat(count("waypoints")).isZero();
+            assertThat(TestStore.waypoints(store)).isZero();
         }
     }
 
@@ -254,7 +251,7 @@ class GateRereadIntegrationTest {
             verify(client, times(1)).fetchJumpGate(SYSTEM, GATE, AUTH);
             verifyNoMoreInteractions(client);
             assertThat(connections(SYSTEM)).containsExactly("X1-OLD1");
-            assertThat(count("waypoints")).isZero();   // all or nothing
+            assertThat(TestStore.waypoints(store)).isZero();   // all or nothing
         }
     }
 
@@ -331,7 +328,7 @@ class GateRereadIntegrationTest {
         assertThat(response.getStatus()).isEqualTo(409);
         assertThat(response.getContentAsString(StandardCharsets.UTF_8)).contains("reset");
         assertThat(connections(SYSTEM)).containsExactly("X1-OLD1");
-        assertThat(count("waypoints")).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
         assertThat(gateRow("X1-F100")).isNull();
     }
 
@@ -353,18 +350,20 @@ class GateRereadIntegrationTest {
         systemRepository.upsertGateWaypoints(Map.of(system, gate));
     }
 
+    private void storeJumpGate(String symbol) {
+        waypointRepository.upsert(new WaypointEntity(symbol, SYSTEM, "JUMP_GATE", 0, 0, "{}", "2026-01-01T00:00:00Z"));
+    }
+
+    private int countWaypoint(String symbol) {
+        return waypointRepository.findBySymbol(symbol).isPresent() ? 1 : 0;
+    }
+
     private List<String> connections(String system) {
-        return jdbc.queryForList("SELECT connected_symbol FROM system_connections WHERE system_symbol = ? ORDER BY 1",
-                String.class, system);
+        return TestStore.connections(store, system);
     }
 
     private String gateRow(String system) {
-        return jdbc.query("SELECT waypoint_symbol FROM gate_waypoints WHERE system_symbol = ?",
-                rs -> rs.next() ? rs.getString(1) : null, system);
-    }
-
-    private int count(String fromAndWhere) {
-        return jdbc.queryForObject("SELECT COUNT(*) FROM " + fromAndWhere, Integer.class);
+        return TestStore.gateRow(store, system);
     }
 
     private void gateAnswers(String gate, String... connections) throws Exception {
@@ -381,18 +380,6 @@ class GateRereadIntegrationTest {
     private JsonNode json(String text) {
         try {
             return mapper.readTree(text);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-gate-reread");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

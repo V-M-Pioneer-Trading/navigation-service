@@ -42,10 +42,16 @@ class WaypointServiceTest {
     /** What the controller hands down: the caller's inbound header, forwarded verbatim. */
     private static final String SESSION_HEADER = "Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
 
+    private final de.vnm.navigation.repository.Store store = mock(de.vnm.navigation.repository.Store.class);
+
     @BeforeEach
     void setUp() {
+        lenient().doAnswer(inv -> {
+            inv.<Runnable>getArgument(0).run();
+            return null;
+        }).when(store).write(any(Runnable.class));
         service = new WaypointService(repository, systemCache, spaceTradersClient, systems, universe, objectMapper,
-                mock(org.springframework.transaction.PlatformTransactionManager.class));
+                store);
         lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
                 "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
     }
@@ -128,6 +134,7 @@ class WaypointServiceTest {
                 .satisfies(e -> assertThat(((ApiException) e).getStatus())
                         .isEqualTo(HttpStatus.BAD_GATEWAY));
         verify(repository, never()).upsert(any());
+        verify(repository, never()).upsertAll(any());
     }
 
     // ── symbol validation ────────────────────────────────────────────────────
@@ -176,10 +183,11 @@ class WaypointServiceTest {
     void getWaypoint_forceRefresh_bypassesCacheAndFetchesUpstream() throws Exception {
         when(spaceTradersClient.fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER))
                 .thenReturn(upstreamWaypoint());
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(waypointEntity()));
 
         service.getWaypoint(SYMBOL, OPERATOR, true, SESSION_HEADER);
 
-        verify(repository, never()).findBySymbol(any());
+        verify(repository).findBySymbol(SYMBOL);   // the store is asked before the game
         verify(spaceTradersClient).fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER);
     }
 
@@ -193,7 +201,7 @@ class WaypointServiceTest {
         assertThat(result).hasSize(1);
         verify(systemCache, never()).isComplete(any());
         verify(repository).deleteBySystemSymbol(SYSTEM);
-        verify(repository).upsert(any(WaypointEntity.class));
+        verify(repository).upsertAll(any());
         verify(systemCache).markComplete(SYSTEM);
     }
 
@@ -347,11 +355,12 @@ class WaypointServiceTest {
     @Test
     void refreshWaypoint_alwaysFetches_evenWhenARowExists() throws Exception {
         when(spaceTradersClient.fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(upstreamWaypoint());
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(waypointEntity()));
 
         service.refreshWaypoint(SYMBOL, OPERATOR, SESSION_HEADER);
 
         verify(spaceTradersClient).fetchWaypoint(SYSTEM, SYMBOL, SESSION_HEADER);
-        verify(repository, never()).findBySymbol(any());
+        verify(repository).findBySymbol(SYMBOL);   // the store is asked before the game
     }
 
     // ── coalescing: AC2-AC5 at service level (meta#139) ─────────────────────

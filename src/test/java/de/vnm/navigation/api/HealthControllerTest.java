@@ -1,5 +1,6 @@
 package de.vnm.navigation.api;
 
+import de.vnm.navigation.service.StoreProbe;
 import de.vnm.navigation.introspection.StubCenter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -8,9 +9,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
@@ -35,6 +38,7 @@ class HealthControllerTest {
     }
 
     @Autowired MockMvc mockMvc;
+    @MockitoBean StoreProbe store;
 
     @BeforeEach
     void resetCenter() {
@@ -46,7 +50,7 @@ class HealthControllerTest {
     void answersWithoutAnyHeader(String path) throws Exception {
         mockMvc.perform(get(path))
                .andExpect(status().isOk())
-               .andExpect(jsonPath("$.status").value("ok"));
+               .andExpect(content().string("{\"status\":\"ok\",\"store\":\"down\"}"));
 
         assertThat(BROKEN_CENTER.calls()).isZero();
     }

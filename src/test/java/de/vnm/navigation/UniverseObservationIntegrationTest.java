@@ -1,5 +1,9 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -11,7 +15,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -20,8 +23,6 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -36,20 +37,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * What a scan or chart answer does to the stored universe data (meta#344), against a real
- * SQLite file. The game client is a mock no test may touch: the route stores what the
+ * MongoDB. The game client is a mock no test may touch: the route stores what the
  * caller's own game call already answered and costs the game nothing.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
 class UniverseObservationIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String ROUTE = "/api/navigation/v1/universe/observations";
     private static final String NOW = "2026-12-20T10:00:00Z";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -57,22 +57,21 @@ class UniverseObservationIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
+    @Autowired de.vnm.navigation.repository.WaypointRepository waypointRepository;
+    @Autowired de.vnm.navigation.repository.SystemRepository systemRepository;
     @Autowired UniverseStateRepository state;
 
     @BeforeEach
     void emptyTheStore() {
-        for (String table : List.of("waypoints", "system_fetches", "systems", "system_connections",
-                "gate_waypoints", "universe_state")) {
-            jdbc.execute("DELETE FROM " + table);
-        }
+        TestStore.empty(store);
     }
 
     // ── scan-systems ────────────────────────────────────────────────────────────────
 
     @Test
     void scanSystems_storesNewSystemsAndKeepsExistingOnes() throws Exception {
-        jdbc.update("INSERT INTO systems (symbol, type, x, y, fetched_at) VALUES ('X1-AA11','RED_STAR',1,2,'2026-01-01T00:00:00Z')");
+        systemRepository.upsertSystem("X1-AA11", "RED_STAR", 1, 2);
 
         send("scan-systems", """
                 {"cooldown":{},"systems":[
@@ -80,11 +79,11 @@ class UniverseObservationIntegrationTest {
                   {"symbol":"X1-BB22","sectorSymbol":"X1","type":"NEBULA","x":-4,"y":7,"distance":5}]}""", NOW)
                 .andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT type || x || y FROM systems WHERE symbol='X1-AA11'", String.class))
-                .isEqualTo("RED_STAR12");
-        assertThat(jdbc.queryForObject("SELECT type || ',' || x || ',' || y FROM systems WHERE symbol='X1-BB22'", String.class))
+        assertThat(system("X1-AA11"))
+                .isEqualTo("RED_STAR,1,2");
+        assertThat(system("X1-BB22"))
                 .isEqualTo("NEBULA,-4,7");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM system_fetches", Integer.class)).isZero();
+        assertThat(TestStore.walked(store).size()).isZero();
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -162,7 +161,7 @@ class UniverseObservationIntegrationTest {
                 {"waypoints":[{"symbol":"X1-AA11-A1","type":"PLANET","systemSymbol":"X1-AA11","x":1,"y":2,"traits":[]}]}""", NOW)
                 .andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
@@ -173,8 +172,8 @@ class UniverseObservationIntegrationTest {
                 {"waypoints":[{"symbol":"X1-AA11-A1","type":"MOON","systemSymbol":"X1-AA11","x":5,"y":6,"traits":[]}]}""", NOW)
                 .andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM system_fetches", Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT type || x || y FROM waypoints", String.class)).isEqualTo("MOON56");
+        assertThat(TestStore.walked(store).size()).isZero();
+        assertThat(onlyWaypoint().getType() + onlyWaypoint().getX() + onlyWaypoint().getY()).isEqualTo("MOON56");
     }
 
     // ── chart ───────────────────────────────────────────────────────────────────────
@@ -188,9 +187,9 @@ class UniverseObservationIntegrationTest {
         JsonNode row = stored("X1-AA11-A1");
         assertThat(row.path("traits").toString()).isEqualTo("[{\"symbol\":\"MARKETPLACE\"}]");
         assertThat(row.path("chart").path("submittedBy").asText()).isEqualTo("ME");
-        assertThat(jdbc.queryForObject("SELECT system_symbol FROM waypoints WHERE symbol='X1-AA11-A1'", String.class))
+        assertThat(waypointRepository.findBySymbol("X1-AA11-A1").orElseThrow().getSystemSymbol())
                 .isEqualTo("X1-AA11");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM system_fetches", Integer.class)).isZero();
+        assertThat(TestStore.walked(store).size()).isZero();
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -198,7 +197,7 @@ class UniverseObservationIntegrationTest {
     void chart_insertsAnAbsentWaypoint() throws Exception {
         send("chart", chartData("X1-AA11-A1", "X1-AA11-A1"), NOW).andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isEqualTo(1);
+        assertThat(TestStore.waypoints(store)).isEqualTo(1);
         mvc.perform(get("/api/navigation/v1/waypoints/X1-AA11-A1"))
                 .andExpect(status().isOk())
                 .andExpect(content().json("{\"symbol\":\"X1-AA11-A1\",\"type\":\"PLANET\"}"));
@@ -215,8 +214,8 @@ class UniverseObservationIntegrationTest {
         send("scan-systems", "{\"systems\":[{\"symbol\":\"X1-BB22\",\"type\":\"NEBULA\",\"x\":1,\"y\":2}]}",
                 "2026-12-20T08:00:00Z").andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM systems", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
+        assertThat(TestStore.records(store)).isZero();
     }
 
     @Test
@@ -225,7 +224,7 @@ class UniverseObservationIntegrationTest {
 
         send("chart", chartData("X1-AA11-A1", "X1-AA11-A1"), NOW).andExpect(status().isNoContent());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isEqualTo(1);
+        assertThat(TestStore.waypoints(store)).isEqualTo(1);
     }
 
     // ── 400s: all or nothing ────────────────────────────────────────────────────────
@@ -243,7 +242,7 @@ class UniverseObservationIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"kind\":\"chart\",\"data\":" + chartData("X1-AA11-A1", "X1-AA11-A1") + "}"))
                 .andExpect(status().isBadRequest());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
@@ -263,7 +262,7 @@ class UniverseObservationIntegrationTest {
                   {"symbol":"X1-AA11-A2","type":"MOON","systemSymbol":"X1-ZZ99","x":5,"y":6,"traits":[]}]}""", NOW)
                 .andExpect(status().isBadRequest());
 
-        assertThat(jdbc.queryForObject("SELECT type FROM waypoints", String.class)).isEqualTo("PLANET");
+        assertThat(onlyWaypoint().getType()).isEqualTo("PLANET");
     }
 
     @Test
@@ -288,13 +287,13 @@ class UniverseObservationIntegrationTest {
     void aWaypointWhoseSystemDoesNotMatchItsSymbolIsRejected() throws Exception {
         send("chart", chartData("X1-AA11-A1", "X1-AA11-A1").replace("\"systemSymbol\":\"X1-AA11\"", "\"systemSymbol\":\"X1-BB22\""), NOW)
                 .andExpect(status().isBadRequest());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
     void aChartWhoseTransactionNamesAnotherWaypointIsRejected() throws Exception {
         send("chart", chartData("X1-AA11-A1", "X1-AA11-A9"), NOW).andExpect(status().isBadRequest());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
     }
 
     @Test
@@ -312,7 +311,7 @@ class UniverseObservationIntegrationTest {
 
         send("scan-systems", "{\"systems\":[" + systems + "]}", NOW).andExpect(status().isBadRequest());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM systems", Integer.class)).isZero();
+        assertThat(TestStore.records(store)).isZero();
     }
 
     @Test
@@ -333,7 +332,7 @@ class UniverseObservationIntegrationTest {
         mvc.perform(post(ROUTE).header("Authorization", TestCenter.OPERATOR_BEARER)
                 .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
 
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM waypoints", Integer.class)).isZero();
+        assertThat(TestStore.waypoints(store)).isZero();
         verifyNoInteractions(spaceTradersClient);
     }
 
@@ -358,23 +357,20 @@ class UniverseObservationIntegrationTest {
     }
 
     private void store(String symbol, String rawJson) {
-        jdbc.update("INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at) VALUES (?,?,?,?,?,?,?)",
-                symbol, symbol.substring(0, symbol.lastIndexOf('-')), "PLANET", 1, 2, rawJson, "2026-01-01T00:00:00Z");
+        waypointRepository.upsert(new WaypointEntity(symbol, symbol.substring(0, symbol.lastIndexOf('-')),
+                "PLANET", 1, 2, rawJson, "2026-01-01T00:00:00Z"));
     }
 
     private JsonNode stored(String symbol) throws Exception {
-        return mapper.readTree(jdbc.queryForObject("SELECT raw_json FROM waypoints WHERE symbol = ?", String.class, symbol));
+        return mapper.readTree(waypointRepository.findBySymbol(symbol).orElseThrow().getRawJson());
     }
 
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-observations");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+    private WaypointEntity onlyWaypoint() {
+        return waypointRepository.findBySymbol(TestStore.waypointSymbols(store).get(0)).orElseThrow();
+    }
+
+    private String system(String symbol) {
+        return systemRepository.findAllKnown().stream().filter(known -> known.symbol().equals(symbol))
+                .map(known -> known.type() + "," + known.x() + "," + known.y()).findFirst().orElseThrow();
     }
 }

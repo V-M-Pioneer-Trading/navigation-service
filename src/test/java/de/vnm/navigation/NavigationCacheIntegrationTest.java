@@ -1,5 +1,8 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.auth.Session;
@@ -11,8 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -20,8 +21,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,16 +29,15 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 
 /**
- * The cache layer against a real SQLite file, with only the upstream client mocked.
+ * The cache layer against a real MongoDB, with only the upstream client mocked.
  *
  * <p>This level did not exist before: every other test mocks the repositories, so nothing
- * covered schema.sql, the SQL itself, or transaction boundaries — which is exactly where
+ * covered the store, or transaction boundaries — which is exactly where
  * the cache-completeness and partial-write bugs lived.
  */
 @SpringBootTest
 class NavigationCacheIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
 
     private static final Session OPERATOR = new Session("user_test", "operator", java.util.List.of("universe:refresh"));
     private static final String SYSTEM = "X1-FQ86";
@@ -47,8 +45,8 @@ class NavigationCacheIntegrationTest {
     private static final String SESSION_HEADER = "Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -56,28 +54,15 @@ class NavigationCacheIntegrationTest {
     @MockitoSpyBean WaypointRepository waypointRepository;
 
     @Autowired WaypointService waypointService;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired Store store;
     @Autowired ObjectMapper objectMapper;
 
     @BeforeEach
     void emptyTheCache() {
-        jdbc.execute("DELETE FROM waypoints");
-        jdbc.execute("DELETE FROM system_fetches");
-        jdbc.execute("DELETE FROM shipyards");
-        jdbc.execute("DELETE FROM systems");
-        jdbc.execute("DELETE FROM system_connections");
+        TestStore.empty(store);
         // The system record a first walk reads (the default; tests that count calls say otherwise).
         lenient().when(spaceTradersClient.fetchSystem(any(), any())).thenAnswer(inv -> objectMapper.readTree(
                 "{\"symbol\":\"" + inv.getArgument(0) + "\",\"type\":\"ORANGE_STAR\",\"x\":1,\"y\":2}"));
-    }
-
-    @Test
-    void schemaIsCreatedOnStartup() {
-        List<String> tables = jdbc.queryForList(
-                "SELECT name FROM sqlite_master WHERE type = 'table'", String.class);
-
-        assertThat(tables).contains("waypoints", "shipyards", "system_fetches",
-                "systems", "system_connections");
     }
 
     @Test
@@ -132,12 +117,15 @@ class NavigationCacheIntegrationTest {
 
         when(spaceTradersClient.fetchWaypointsBySystem(SYSTEM, SESSION_HEADER))
                 .thenReturn(List.of(waypoint("C3"), waypoint("D4")));
-        doThrow(new DataIntegrityViolationException("simulated write failure"))
-                .when(waypointRepository).upsert(argThat(e -> "X1-FQ86-D4".equals(e.getSymbol())));
+        // The new rows are written, then something fails before the transaction commits.
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new IllegalStateException("simulated write failure");
+        }).when(waypointRepository).upsertAll(org.mockito.ArgumentMatchers.any());
 
         assertThatThrownBy(() ->
                 waypointService.refreshWaypointsBySystem(SYSTEM, OPERATOR, SESSION_HEADER))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .isInstanceOf(IllegalStateException.class);
 
         assertThat(cachedSymbols()).containsExactly("X1-FQ86-A1", "X1-FQ86-B2");
     }
@@ -178,7 +166,7 @@ class NavigationCacheIntegrationTest {
             verify(spaceTradersClient, times(1)).fetchWaypoint(SYSTEM, "X1-FQ86-A1", SESSION_HEADER);
             assertThat(cachedSymbols()).containsExactly("X1-FQ86-A1");
 
-            // The flight is gone: a later hit is served from SQLite, and nothing is left joined.
+            // The flight is gone: a later hit is served from the store, and nothing is left joined.
             waypointService.getWaypoint("X1-FQ86-A1", null, false, null);
             verify(spaceTradersClient, times(1)).fetchWaypoint(SYSTEM, "X1-FQ86-A1", SESSION_HEADER);
         } finally {
@@ -190,7 +178,7 @@ class NavigationCacheIntegrationTest {
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private List<String> cachedSymbols() {
-        return jdbc.queryForList("SELECT symbol FROM waypoints ORDER BY symbol", String.class);
+        return TestStore.waypointSymbols(store);
     }
 
     private JsonNode waypoint(String id) {
@@ -200,18 +188,6 @@ class NavigationCacheIntegrationTest {
                     .formatted(id));
         } catch (Exception e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-it");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 }

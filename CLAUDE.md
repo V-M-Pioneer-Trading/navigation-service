@@ -25,7 +25,7 @@ build-script change working on both.
 
 | File | Owns | Depends on |
 |------|------|------------|
-| `NavigationServiceApplication` | Boot entry point; registers `SqliteDirectoryInitializer` | `config` |
+| `NavigationServiceApplication` | Boot entry point | `config` |
 | `api/WaypointController` | Waypoint and system routes, each declaring its credential requirement; receives the verified `Session` (or null) and the raw `Authorization` header to forward | `service`, `auth`, `introspection.web` (annotations) |
 | `api/ShipyardController` | Its two routes | same |
 | `api/SystemController` | `GET /systems`, `@AllowPublic`, no session and no header handed down; its schema text says null position = "not read yet" and `connections: []` = no gate or gate not read yet, which is the contract | `service`, `introspection.web` (annotation) |
@@ -39,8 +39,8 @@ build-script change working on both.
 | `introspection/web/*` | The Spring MVC adapter: the four declaration annotations, `Declarations` (the one place a handler's declaration is read, framework-owned handlers included), `IntrospectionInterceptor` (enforcement and the family envelope), `DeclarationAudit` (refuses to start with an undeclared handler) | `introspection`, `auth` |
 | `client/SpaceTradersClient` | Every outbound HTTP call, pagination, forwarding the caller's `Authorization` header, and the relay of st-gateway's status, message and pacing headers | `exception` |
 | `client/AuthStatusClient` | The one tokenless GET of auth-service `/auth/v1/status` for `resetDate` (2 s, no retry, no redirect, 64 KiB cap) | — |
-| `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `TransactionTemplate`, no `@Transactional`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction); `rereadGate`, the operator's one-system gate re-read (meta#351) | `client`, `repository`, `model` |
-| `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: the pool has one connection) | `client`, `repository`, `model` |
+| `service/WaypointService` | Waypoint and system-listing cache logic; the one short write transaction of a walk (a `store.write`); concurrent single-waypoint misses and concurrent system walks coalesced via `SingleFlight` (reads outside any transaction); `rereadGate`, the operator's one-system gate re-read (meta#351) | `client`, `repository`, `model` |
+| `service/CachedResourceService` | The shared cache-then-fetch sequence for symbol-keyed resources; concurrent misses coalesced via `SingleFlight` (never call it inside a transaction: a flight must not hold the write lock) | `client`, `repository`, `model` |
 | `service/ShipyardService` | Only what differs: repository, upstream call | `CachedResourceService` |
 | `service/SystemService` | The known-systems read. No client, no `Session`, no other service | `repository`, `model` |
 | `service/SystemCharting` | What a first walk adds to the known-systems list: own record, gate (and the gate waypoint symbols its connections list, kept in `gate_waypoints`), far-end records, in one place; reads before writes; the far-end budget `MAX_FAR_END_READS`. The `claimed` set (per instance) keeps two concurrent walks from reading one record twice. Also `rereadGate`, the operator's gate re-read (2 calls at most), and `gateState`, the one definition of "readable gate" shared with the walk. A plain class built by `WaypointService`, not a bean | `client`, `repository` |
@@ -48,18 +48,22 @@ build-script change working on both.
 | `service/Symbols` | Symbol parsing and validation | — |
 | `service/LiveFetch` | The one rule about who may cause an upstream call | `auth.Session`, `exception` |
 | `service/CachedJson` | Blob read/write and timestamp parsing | `exception` |
-| `repository/WaypointRepository` | The `waypoints` table | `model` |
-| `repository/LocationDataRepository` (+ `Shipyard`/`ConstructionSite` subclasses) | The `shipyards` and `construction_sites` tables | `model` |
-| `repository/SystemCacheRepository` | The `system_fetches` marker table | — |
-| `repository/UniverseStateRepository` | The `universe_state` row (reset date, drop generation) and the one statement set that empties all eight universe tables; never opens a transaction | — |
+| `repository/Store` | The `navigation` database, the one write lock and the transactions (`write`, `snapshot`); refuses every operation until it is opened | the MongoDB driver |
+| `repository/SqliteCopy` | Collections and indexes, and the one-off copy of the old SQLite file (meta#576; goes with meta#577) | `repository` |
+| `service/StoreProbe` | Opens the store at start (retry every 10 s until reached) and says for health whether it is up | `repository` |
+| `repository/WaypointRepository` | The `waypoints` collection | `model` |
+| `repository/LocationDataRepository` (+ `Shipyard`/`ConstructionSite` subclasses) | The `shipyards` and `construction_sites` collections | `model` |
+| `repository/SystemCacheRepository` | The walked marker: `walkedAt` in `systems` | — |
+| `repository/UniverseStateRepository` | The `universe_state` document (reset date, drop generation) and the one method that empties the universe collections; the caller holds the transaction | — |
 | `service/UniverseResetWatcher` | The 60 s poll of auth-service status, via `client/AuthStatusClient`, and the one drop transaction (drop + state write). `WaypointService` reads the generation before a walk's reads and skips its write transaction if it moved | `client`, `repository` |
 | `config/UniverseResetConfig` | Derives the status URL from `AUTH_INTROSPECTION_URL` (must end `/introspect`, else refuses to start); enables the timer unless `navigation.reset-watch.enabled=false` (tests only) | `client`, `introspection` |
-| `repository/SystemRepository` | The `systems`, `system_connections` and `gate_waypoints` tables and the known-systems query | `model` |
+| `repository/SystemRepository` | The `systems` collection (record, connections, gate waypoint, one document per system) and the known-systems query | `model` |
 | `exception/ApiException`, `GlobalExceptionHandler` | Deliberate HTTP statuses; RFC 9457 rendering | — |
 | `config/CorsConfig` | Browser access to `/api/**` | — |
 | `config/OneLine` (+ `resources/logback-spring.xml`) | Replaces control characters and line separators in every log message and exception text; stack frames keep their lines. Keep both converters when the logging config changes | logback, Spring Boot logging |
 | `config/IntrospectionConfig` | Wires the client from `AUTH_INTROSPECTION_URL` / `_SECRET` (refuses to start without either), installs the interceptor on every path, registers the audit. A `WebMvcConfigurer`, so every `@WebMvcTest` slice gets it | `introspection` |
-| `config/SqliteDirectoryInitializer` | Creating the database directory before the pool opens | — |
+| `config/MongoSettings`, `MongoConfig` | The client and its time limits (as market-service); `MONGODB_SRV_HOST` wins over `MONGODB_URI` | the MongoDB driver |
+| `config/StoreGateConfig` | `503` on `/api/navigation/v1/**`, after authorization, while the store is not ready, so no game call is made | `repository` |
 | `config/OpenApiConfig` | The spec's info, its one server (`/`), sorted tags, and `additionalProperties: true` on every component schema with properties (springdoc drops the annotation form), so `openapi.json` is reproducible and the typed bodies stay open | springdoc |
 
 ### Dependency rules
@@ -111,8 +115,8 @@ Each of these is stated so a violation is visible in a diff:
    5xx used to lose `503 SpaceTraders credential not configured`, the one sentence that
    says an operator must act rather than wait. The rule is normative across all three
    gateway clients: `meta/docs/design/upstream-errors.md`.
-5. **A system listing is served from SQLite only when `system_fetches` has that system.**
-   Rows in `waypoints` alone are never sufficient.
+5. **A system listing is served from the store only when that system is marked walked.**
+   Documents in `waypoints` alone are never sufficient.
 6. **`deleteBySystemSymbol` is only ever called inside a transaction** that also performs
    the inserts and the `markComplete` (the walk's one write transaction; nothing that calls `SingleFlight.run` or the game may run inside it).
 7. **Upstream rows are mapped to entities before the first write.** A malformed waypoint in
@@ -153,14 +157,13 @@ Each of these is stated so a violation is visible in a diff:
 
 ## Critical sequences
 
-**Startup, in order.** `SqliteDirectoryInitializer` runs on
-`ApplicationEnvironmentPreparedEvent` → Hikari opens the single connection → Spring runs
-`schema.sql` (`spring.sql.init.mode=always`, all `CREATE TABLE IF NOT EXISTS`, then the one `DROP TABLE IF EXISTS markets`) → beans
-start (`IntrospectionConfig` refuses here without `AUTH_INTROSPECTION_URL` /
-`_SECRET`) → once every singleton exists, `DeclarationAudit` walks every
+**Startup, in order.** Beans start (`IntrospectionConfig` refuses here without `AUTH_INTROSPECTION_URL` /
+`_SECRET`; the MongoDB client connects lazily) → once every singleton exists, `DeclarationAudit` walks every
 `@RequestMapping` handler and refuses to start if one is undeclared (other handler types
-are resolved per request by `Declarations`). `SqliteDirectoryInitializer` is registered in
-`main`, not as a `@Bean`, precisely because bean creation is already too late.
+are resolved per request by `Declarations`) → the server listens → `StoreProbe` creates collections and
+indexes, runs the one-off copy (`SqliteCopy`) and opens the store → the first universe reset poll. While the
+store is not open (MongoDB down, copy running or failed) every `/api/navigation/v1` request answers `503`,
+health says `"store":"down"`, and the probe tries again every 10 s.
 
 **One request, in order.** Spring matches the handler → CORS (a preflight ends here) →
 `IntrospectionInterceptor` reads the matched handler's declaration → default-deny for a
@@ -170,7 +173,7 @@ credential: visitor or `401` → one call to auth-service → `401` / `403` / `5
 interceptor; they continue a request already decided.
 
 **System walk, in order; reads outside any transaction, one short write transaction.** Validate the
-symbol → a GET of a system with a `system_fetches` row is served from SQLite (no session, no flight) →
+symbol → a GET of a walked system is served from the store (no session, no flight) →
 `LiveFetch.requireSession` → `walks.run` (its leader re-checks the marker first, for a GET without forceRefresh) (key `<system>` for a GET, `<system>#refresh` for a POST) →
 the leader: (first walk or explicit refresh only) `SystemCharting.bundle(...).readOwn()` (own record,
 before any page) → pages through `pageFlights.run(system)` (shared by GET and POST) → map all nodes to
@@ -227,7 +230,7 @@ Eight levels, deliberately:
 | Real HTTP stub of auth-service | `IntrospectionClientTest` | The introspection wire: body cap, redirects, encoding. `StubCenter` is the JDK's `com.sun.net.httpserver`. |
 | `@WebMvcTest` + real interceptor | `RouteAuthorizationTest`, `AdapterRoutingTest` | This service's declarations on its real routes, and how Spring's routing (HEAD, OPTIONS, preflight, trailing slash, case, parameters) binds them. Against `TestCenter`, a shared `StubCenter` with a table of test tokens. No stub verifier, no signed tokens. |
 | Context runner | `DeclarationAuditTest` | The startup refusal: an undeclared handler, a public mutation, a missing env var. |
-| `@SpringBootTest` + real SQLite | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ConstructionSiteIntegrationTest` (stored read, hand-over, refresh, finished site; game calls counted), `GateRereadIntegrationTest` (the gate re-read: 2/1/0 calls, concurrent clicks, reset 409), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest`, `VisitorAccessIntegrationTest` (a visitor reads stored rows at any age, every write in `openapi.json` is a 401, zero game calls) | Schema, SQL, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
+| `@SpringBootTest` + real MongoDB | `NavigationCacheIntegrationTest`, `SystemListIntegrationTest`, `SystemChartingIntegrationTest` (every game request counted), `ConstructionSiteIntegrationTest` (stored read, hand-over, refresh, finished site; game calls counted), `GateRereadIntegrationTest` (the gate re-read: 2/1/0 calls, concurrent clicks, reset 409), `WalkCoalescingIntegrationTest` (real threads on latches, concurrent walks), `ServedApplicationAuthorizationTest`, `SameAnswersAfterCopyTest` (every route answers as the SQLite version did, byte for byte), `SqliteCopyStartupTest`, `StoreUnreachableTest`, `RefreshReaderTest`, `VisitorAccessIntegrationTest` (a visitor reads stored rows at any age, every write in `openapi.json` is a 401, zero game calls) | Queries, transactions — the only level that can catch a rollback bug; and the whole app on a real port for what only Tomcat shows (error dispatch, HEAD, repeated header lines). |
 
 Notes that will save time:
 
@@ -243,14 +246,9 @@ Notes that will save time:
 - A probe controller in a test (a `@RestController` nested in the test class) must be
   `@Import`ed, and must itself be fully declared — the startup audit runs in slices too.
 - The fixture's `center-times-out` case really waits the 1 s client timeout.
-- The integration test creates its own temp SQLite file in a static initializer rather than
-  with `@TempDir`. `@DynamicPropertySource` runs at context creation, and JUnit's `@TempDir`
-  extension is not guaranteed to have run by then — the static initializer removes the
-  ordering question entirely.
-- It empties every table in `@BeforeEach`; one context and one file are shared by the
-  whole class.
-- The Hikari pool is one connection, `connection-timeout` 30 s. A second connection asked for while it is checked out (another thread, `REQUIRES_NEW`) blocks 30 s, then fails;
-  `JdbcTemplate` calls inside the same transaction reuse its connection, so they never wait.
+- MongoDB is a container the tests start themselves (`support/TestEnvironment`, one-node replica set;
+  Docker needed). Register it with `TestEnvironment.store(registry)`; test contexts share one, so empty it
+  in `@BeforeEach` (`TestStore.empty`). The default test configuration points at an unreachable store.
 - `SpaceTradersClientTest` verifies the mock server once, in `@AfterEach`, so every test —
   including ones added later — asserts that the request it declared was actually made.
   `MockRestServiceServer` only fails *unmatched* requests; a request never sent is invisible
@@ -259,8 +257,8 @@ Notes that will save time:
 
 ### Known flake patterns
 
-- **Row order.** `findBySystemSymbol` has an explicit `ORDER BY symbol`. Do not remove it:
-  SQLite promises nothing about row order, and both the listing response and the tests
+- **Row order.** `findBySystemSymbol` and the known-systems read sort by symbol. Do not remove it:
+  MongoDB promises nothing about document order, and both the listing response and the tests
   assert a sequence.
 - **`MockRestServiceServer` expectations are ordered.** A pagination test must declare
   `page=1` before `page=2`, and the full URL including query string has to match.
@@ -271,7 +269,7 @@ st-gateway fixture cases) when this file was last updated.
 ## Extension conventions
 
 - **A new cached resource keyed by waypoint symbol** — shipyard shaped: add the
-  table to `schema.sql`, a `LocationDataRepository` subclass naming it, a
+  collection to `Store` and `SqliteCopy.prepare` and to the universe drop, a `LocationDataRepository` subclass naming it, a
   `CachedResourceService` subclass supplying the upstream call, and a controller.
 - **A new upstream call**: add a method to `SpaceTradersClient` delegating to `fetchOne`,
   with `callerAuthorization` as its last parameter and threaded through from the controller.
@@ -303,9 +301,8 @@ st-gateway fixture cases) when this file was last updated.
   harness learns to honour it — that is the point.
 - **A new config value**: put it in `application.properties` with an env-var default, add
   it to the README table, and validate it where it is injected.
-- **A new table**: `CREATE TABLE IF NOT EXISTS` only. `schema.sql` runs on every startup
-  against live databases; it must stay idempotent and additive. There is no migration tool. The one exception is
-  `DROP TABLE IF EXISTS markets` (meta#480), kept last in the script.
+- **A new collection**: name it in `Store`, create it in `SqliteCopy.prepare`, write through `Store.write`,
+  and add it to the universe drop if a game reset makes it stale.
 - **A bug fix**: one regression test that fails against the pre-fix code, with a comment
   saying what the old behaviour was. Every regression test in this repo follows that shape.
 

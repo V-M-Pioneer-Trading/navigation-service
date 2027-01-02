@@ -5,19 +5,21 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import de.vnm.navigation.model.WaypointEntity;
+import de.vnm.navigation.repository.Store;
 import de.vnm.navigation.repository.SystemRepository;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import de.vnm.navigation.repository.WaypointRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Stores what a scan or chart call (meta#344) or a construction supply (meta#520) answered. The caller made the game call; this
@@ -37,18 +39,18 @@ public class ObservationService {
     private final UniverseStateRepository universe;
     private final ConstructionService construction;
     private final ObjectMapper mapper;
-    private final TransactionTemplate transaction;
+    private final Store store;
 
     public ObservationService(WaypointRepository waypoints, SystemRepository systems,
                               UniverseStateRepository universe, ConstructionService construction,
                               ObjectMapper mapper,
-                              PlatformTransactionManager transactionManager) {
+                              Store store) {
         this.waypoints = waypoints;
         this.systems = systems;
         this.universe = universe;
         this.construction = construction;
         this.mapper = mapper;
-        this.transaction = new TransactionTemplate(transactionManager);
+        this.store = store;
     }
 
     /** @throws IllegalArgumentException (400) when any part of the answer is not what the game sends */
@@ -73,35 +75,41 @@ public class ObservationService {
     // ── writes ───────────────────────────────────────────────────────────────────────
 
     private void recordSystems(List<JsonNode> scanned, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
-            for (JsonNode system : scanned) {
-                String symbol = system.path("symbol").asText();
-                if (!systems.hasRecord(symbol)) {   // positions never move: an existing row is kept
-                    systems.upsertSystem(symbol, system.path("type").asText(),
-                            system.path("x").asInt(), system.path("y").asInt());
-                }
-            }
+            // Positions never move: an existing record is kept.
+            systems.insertMissingRecords(scanned.stream()
+                    .map(system -> new SystemRepository.SystemRecord(system.path("symbol").asText(),
+                            system.path("type").asText(), system.path("x").asInt(), system.path("y").asInt()))
+                    .toList());
         });
     }
 
     private void recordScannedWaypoints(List<JsonNode> scanned, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
+            Map<String, WaypointEntity> rows = new HashMap<>(waypoints.findBySymbols(
+                    scanned.stream().map(scan -> scan.path("symbol").asText()).toList()));
+            Map<String, WaypointEntity> changed = new LinkedHashMap<>();
             for (JsonNode scan : scanned) {
                 // Overlay only: an absent row is not inserted, the first walk of that system reads it whole.
-                waypoints.findBySymbol(scan.path("symbol").asText())
-                        .ifPresent(stored -> overlay(stored, scan));
+                WaypointEntity stored = rows.get(scan.path("symbol").asText());
+                WaypointEntity merged = stored == null ? null : overlay(stored, scan);
+                if (merged != null) {   // a waypoint named twice is overlaid twice
+                    rows.put(merged.getSymbol(), merged);
+                    changed.put(merged.getSymbol(), merged);
+                }
             }
+            waypoints.upsertAll(List.copyOf(changed.values()));
         });
     }
 
     private void recordChart(JsonNode waypoint, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (beforeReset(receivedAt)) {
                 return;
             }
@@ -110,23 +118,24 @@ public class ObservationService {
     }
 
     private void recordSupply(ConstructionService.Site site, Instant receivedAt) {
-        transaction.executeWithoutResult(status -> {
+        store.write(() -> {
             if (!beforeReset(receivedAt)) {
                 construction.handOver(site, receivedAt);
             }
         });
     }
 
-    private void overlay(WaypointEntity stored, JsonNode scan) {
+    /** The stored row with the scan laid over it; null when the row cannot be read. */
+    private WaypointEntity overlay(WaypointEntity stored, JsonNode scan) {
         JsonNode parsed;
         try {
             parsed = mapper.readTree(stored.getRawJson());
         } catch (Exception unreadable) {
             log.warn("Not overlaying {}: its stored row is unreadable", stored.getSymbol());
-            return;
+            return null;
         }
         if (!(parsed instanceof ObjectNode merged)) {
-            return;
+            return null;
         }
         boolean wasUncharted = hasTrait(merged.path("traits"), "UNCHARTED");
         for (String key : List.of("type", "x", "y", "orbitals", "traits", "chart", "faction")) {
@@ -142,7 +151,7 @@ public class ObservationService {
             ObjectNode uncharted = traits.addObject();
             uncharted.put("symbol", "UNCHARTED");
         }
-        waypoints.upsert(entity(stored.getSymbol(), merged, stored.getSystemSymbol()));
+        return entity(stored.getSymbol(), merged, stored.getSystemSymbol());
     }
 
     private WaypointEntity entity(JsonNode symbolSource, JsonNode raw) {

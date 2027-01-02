@@ -1,5 +1,8 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import de.vnm.navigation.introspection.TestCenter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,8 +19,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -36,11 +37,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ServedApplicationAuthorizationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
+
+    @org.springframework.beans.factory.annotation.Autowired Store store;
+
+    @org.junit.jupiter.api.BeforeEach
+    void emptyTheStore() {
+        TestStore.empty(store);
+    }
 
     @DynamicPropertySource
     static void environment(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -170,17 +177,5 @@ class ServedApplicationAuthorizationTest {
 
     private HttpResponse<String> send(HttpRequest.Builder request) throws IOException, InterruptedException {
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-served");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

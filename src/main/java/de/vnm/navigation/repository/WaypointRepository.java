@@ -1,108 +1,165 @@
 package de.vnm.navigation.repository;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.ReplaceOneModel;
+import com.mongodb.client.model.ReplaceOptions;
+import com.mongodb.client.model.Sorts;
+import com.mongodb.client.model.Updates;
 import de.vnm.navigation.model.WaypointEntity;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.bson.Document;
 import org.springframework.stereotype.Repository;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
+/** {@code waypoints}: {@code {_id: symbol, systemSymbol, type, x, y, rawJson, fetchedAt}}. */
 @Repository
 public class WaypointRepository {
 
-    private final NamedParameterJdbcTemplate jdbc;
+    private static final String UNDER_CONSTRUCTION = "isUnderConstruction";
 
-    public WaypointRepository(NamedParameterJdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    private final Store store;
+    private final ObjectMapper mapper;
+
+    public WaypointRepository(Store store, ObjectMapper mapper) {
+        this.store = store;
+        this.mapper = mapper;
     }
 
     public Optional<WaypointEntity> findBySymbol(String symbol) {
-        String sql = "SELECT symbol, system_symbol, type, x, y, raw_json, fetched_at " +
-                     "FROM waypoints WHERE symbol = :symbol";
-        List<WaypointEntity> results = jdbc.query(sql,
-                new MapSqlParameterSource("symbol", symbol), MAPPER);
-        return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
+        return Optional.ofNullable(store.findOne(Store.WAYPOINTS, Filters.eq(symbol))).map(WaypointRepository::entity);
     }
 
+    /** Ordered by symbol, so a listing is the same bytes across calls; of one moment, whatever its size. */
     public List<WaypointEntity> findBySystemSymbol(String systemSymbol) {
-        // Ordered so a listing is byte-for-byte reproducible across calls; SQLite makes
-        // no promise about row order otherwise.
-        String sql = "SELECT symbol, system_symbol, type, x, y, raw_json, fetched_at " +
-                     "FROM waypoints WHERE system_symbol = :systemSymbol ORDER BY symbol";
-        return jdbc.query(sql, new MapSqlParameterSource("systemSymbol", systemSymbol), MAPPER);
+        return store.snapshot(() -> store.find(Store.WAYPOINTS, Filters.eq("systemSymbol", systemSymbol),
+                        Sorts.ascending("_id"), null)
+                .stream().map(WaypointRepository::entity).toList());
     }
 
-    /** Insert or replace a waypoint row (SQLite upsert). */
+    /**
+     * Insert or replace. A waypoint whose stored site is complete is never stored as under
+     * construction, also when a walk that read it before the last delivery commits afterwards.
+     */
     public void upsert(WaypointEntity entity) {
-        String sql = """
-                INSERT INTO waypoints (symbol, system_symbol, type, x, y, raw_json, fetched_at)
-                VALUES (:symbol, :systemSymbol, :type, :x, :y,
-                    -- a waypoint whose stored site is complete is never stored as under construction,
-                    -- also when a walk that read it before the last delivery commits afterwards
-                    CASE WHEN json_extract(:rawJson, '$.isUnderConstruction') = 1 AND EXISTS (
-                            SELECT 1 FROM construction_sites
-                            WHERE symbol = :symbol AND json_extract(raw_json, '$.isComplete') = 1)
-                        THEN json_set(:rawJson, '$.isUnderConstruction', json('false'))
-                        ELSE :rawJson END,
-                    :fetchedAt)
-                ON CONFLICT(symbol) DO UPDATE SET
-                    system_symbol = excluded.system_symbol,
-                    type          = excluded.type,
-                    x             = excluded.x,
-                    y             = excluded.y,
-                    raw_json      = excluded.raw_json,
-                    fetched_at    = excluded.fetched_at
-                """;
-        jdbc.update(sql, toParams(entity));
+        store.write(() -> {
+            String rawJson = entity.getRawJson();
+            ObjectNode building = underConstruction(rawJson);
+            if (building != null && siteIsComplete(entity.getSymbol())) {
+                rawJson = finished(building);
+            }
+            store.replace(Store.WAYPOINTS, document(entity.getSymbol(), entity.getSystemSymbol(), entity.getType(),
+                    entity.getX(), entity.getY(), rawJson, entity.getFetchedAt()));
+        });
+    }
+
+    /** {@link #upsert} for a whole refresh or scan: one read of the finished sites, one bulk write. */
+    public void upsertAll(List<WaypointEntity> entities) {
+        store.write(() -> {
+            Map<String, ObjectNode> building = new HashMap<>();
+            entities.forEach(entity -> {
+                ObjectNode node = underConstruction(entity.getRawJson());
+                if (node != null) {
+                    building.put(entity.getSymbol(), node);
+                }
+            });
+            Set<String> complete = building.isEmpty() ? Set.of()
+                    : store.find(Store.CONSTRUCTION_SITES, Filters.in("_id", building.keySet())).stream()
+                            .filter(this::isComplete).map(site -> site.getString("_id")).collect(Collectors.toSet());
+            store.bulk(Store.WAYPOINTS, entities.stream().map(entity -> {
+                String symbol = entity.getSymbol();
+                String rawJson = complete.contains(symbol) ? finished(building.get(symbol)) : entity.getRawJson();
+                return new ReplaceOneModel<>(new Document("_id", symbol), document(symbol, entity.getSystemSymbol(),
+                        entity.getType(), entity.getX(), entity.getY(), rawJson, entity.getFetchedAt()),
+                        new ReplaceOptions().upsert(true));
+            }).toList());
+        });
+    }
+
+    /** The stored rows among {@code symbols}, by symbol, in one read. */
+    public Map<String, WaypointEntity> findBySymbols(Collection<String> symbols) {
+        return store.find(Store.WAYPOINTS, Filters.in("_id", symbols)).stream().map(WaypointRepository::entity)
+                .collect(Collectors.toMap(WaypointEntity::getSymbol, Function.identity()));
     }
 
     /** Marks a stored waypoint as no longer under construction; nothing else changes, nothing is inserted. */
     public void endConstruction(String symbol) {
-        jdbc.update("""
-                UPDATE waypoints SET raw_json = json_set(raw_json, '$.isUnderConstruction', json('false'))
-                WHERE symbol = :symbol AND json_extract(raw_json, '$.isUnderConstruction') = 1
-                """, new MapSqlParameterSource("symbol", symbol));
+        store.write(() -> findBySymbol(symbol).ifPresent(stored -> {
+            ObjectNode building = underConstruction(stored.getRawJson());
+            if (building != null) {
+                store.upsert(Store.WAYPOINTS, symbol, Updates.set("rawJson", finished(building)));
+            }
+        }));
     }
 
     /** Delete all waypoints for a system (used before a full system refresh). */
     public int deleteBySystemSymbol(String systemSymbol) {
-        return jdbc.update("DELETE FROM waypoints WHERE system_symbol = :systemSymbol",
-                new MapSqlParameterSource("systemSymbol", systemSymbol));
+        return (int) store.delete(Store.WAYPOINTS, Filters.eq("systemSymbol", systemSymbol));
     }
 
     /** Delete a single waypoint (used before a single-waypoint refresh). */
     public int deleteBySymbol(String symbol) {
-        return jdbc.update("DELETE FROM waypoints WHERE symbol = :symbol",
-                new MapSqlParameterSource("symbol", symbol));
+        return (int) store.delete(Store.WAYPOINTS, Filters.eq(symbol));
     }
 
-    private MapSqlParameterSource toParams(WaypointEntity e) {
-        return new MapSqlParameterSource()
-                .addValue("symbol", e.getSymbol())
-                .addValue("systemSymbol", e.getSystemSymbol())
-                .addValue("type", e.getType())
-                .addValue("x", e.getX())
-                .addValue("y", e.getY())
-                .addValue("rawJson", e.getRawJson())
-                .addValue("fetchedAt", e.getFetchedAt());
+    static Document document(String symbol, String systemSymbol, String type, int x, int y,
+                             String rawJson, String fetchedAt) {
+        return new Document("_id", symbol)
+                .append("systemSymbol", systemSymbol)
+                .append("type", type)
+                .append("x", x)
+                .append("y", y)
+                .append("rawJson", rawJson)
+                .append("fetchedAt", fetchedAt);
     }
 
-    private static final RowMapper<WaypointEntity> MAPPER = new RowMapper<>() {
-        @Override
-        public WaypointEntity mapRow(ResultSet rs, int rowNum) throws SQLException {
-            return new WaypointEntity(
-                    rs.getString("symbol"),
-                    rs.getString("system_symbol"),
-                    rs.getString("type"),
-                    rs.getInt("x"),
-                    rs.getInt("y"),
-                    rs.getString("raw_json"),
-                    rs.getString("fetched_at")
-            );
+    private static WaypointEntity entity(Document d) {
+        return new WaypointEntity(d.getString("_id"), d.getString("systemSymbol"), d.getString("type"),
+                d.getInteger("x"), d.getInteger("y"), d.getString("rawJson"), d.getString("fetchedAt"));
+    }
+
+    private boolean siteIsComplete(String symbol) {
+        Document site = store.findOne(Store.CONSTRUCTION_SITES, Filters.eq(symbol));
+        return site != null && isComplete(site);
+    }
+
+    private boolean isComplete(Document site) {
+        return isTrue(tree(site.getString("rawJson")).path("isComplete"));
+    }
+
+    /** The parsed waypoint when it says it is under construction, else null. */
+    private ObjectNode underConstruction(String rawJson) {
+        return tree(rawJson) instanceof ObjectNode node && isTrue(node.path(UNDER_CONSTRUCTION)) ? node : null;
+    }
+
+    private static boolean isTrue(JsonNode flag) {
+        return flag.isBoolean() ? flag.asBoolean() : flag.isNumber() && flag.asDouble() == 1;
+    }
+
+    private String finished(ObjectNode node) {
+        node.put(UNDER_CONSTRUCTION, false);
+        try {
+            return mapper.writeValueAsString(node);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Failed to serialize a stored waypoint", e);
         }
-    };
+    }
+
+    private JsonNode tree(String rawJson) {
+        try {
+            return mapper.readTree(rawJson);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unreadable stored JSON", e);
+        }
+    }
 }

@@ -59,6 +59,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({GlobalExceptionHandler.class, AdapterRoutingTest.Probe.class})
 class AdapterRoutingTest {
 
+    @org.springframework.test.context.bean.override.mockito.MockitoBean de.vnm.navigation.service.StoreProbe storeProbe;
+
     @DynamicPropertySource
     static void center(DynamicPropertyRegistry registry) {
         TestCenter.register(registry);

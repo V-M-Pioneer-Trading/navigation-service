@@ -1,5 +1,6 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.support.TestEnvironment;
 import com.fasterxml.jackson.core.util.DefaultIndenter;
 import com.fasterxml.jackson.core.util.DefaultPrettyPrinter;
 import com.fasterxml.jackson.core.util.Separators;
@@ -26,7 +27,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Writes {@code openapi.json} in the repository root from the whole application context,
- * through MockMvc: no external network (the stub auth-service binds a loopback port), a throwaway SQLite file, and the stub auth-service
+ * through MockMvc: no external network (the stub auth-service binds a loopback port), a store address nothing answers on, and the stub auth-service
  * every web test uses (the startup route audit runs exactly as in production).
  *
  * <p>Not a test of anything. It is tagged {@code openapi}, which {@code ./gradlew test}
@@ -43,11 +44,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class OpenApiSpecWriter {
 
-    private static final Path DATABASE = temporaryDatabase();
 
     @DynamicPropertySource
     static void environment(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+        TestEnvironment.store(registry, TestEnvironment.unreachableUri());
         TestCenter.register(registry);
     }
 
@@ -70,17 +70,5 @@ class OpenApiSpecWriter {
 
         Path target = Path.of(System.getProperty("openapi.output", "openapi.json"));
         Files.writeString(target, json, StandardCharsets.UTF_8);
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-openapi");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

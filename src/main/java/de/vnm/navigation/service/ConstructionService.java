@@ -10,6 +10,7 @@ import de.vnm.navigation.auth.Session;
 import de.vnm.navigation.client.SpaceTradersClient;
 import de.vnm.navigation.exception.ApiException;
 import de.vnm.navigation.model.LocationDataEntity;
+import de.vnm.navigation.repository.Store;
 import de.vnm.navigation.repository.ConstructionSiteRepository;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import de.vnm.navigation.repository.WaypointRepository;
@@ -17,8 +18,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,19 +47,19 @@ public class ConstructionService {
     private final SpaceTradersClient client;
     private final ObjectMapper mapper;
     private final CachedJson json;
-    private final TransactionTemplate transaction;
+    private final Store store;
     private final SingleFlight<ConstructionSiteResponse> refreshes = new SingleFlight<>();
 
     public ConstructionService(ConstructionSiteRepository sites, WaypointRepository waypoints,
                                UniverseStateRepository universe, SpaceTradersClient client,
-                               ObjectMapper mapper, PlatformTransactionManager transactionManager) {
+                               ObjectMapper mapper, Store store) {
         this.sites = sites;
         this.waypoints = waypoints;
         this.universe = universe;
         this.client = client;
         this.mapper = mapper;
         this.json = new CachedJson(mapper);
-        this.transaction = new TransactionTemplate(transactionManager);
+        this.store = store;
     }
 
     public ConstructionSiteResponse read(String symbol) {
@@ -87,7 +86,7 @@ public class ConstructionService {
             String before = version(symbol);
             Site fresh = fromGame(client.fetchConstruction(system, symbol, callerAuthorization), symbol);
             Instant readAt = Instant.now();
-            transaction.executeWithoutResult(status -> {
+            store.write(() -> {
                 if (universe.generation() != generation) {
                     log.info("Not storing the {}: the universe was reset during its read", context);
                     throw new ApiException(HttpStatus.CONFLICT,

@@ -1,13 +1,12 @@
 package de.vnm.navigation.service;
 
 import de.vnm.navigation.client.AuthStatusClient;
+import de.vnm.navigation.repository.Store;
 import de.vnm.navigation.repository.UniverseStateRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -19,8 +18,8 @@ import java.util.Optional;
  * while this service was down is seen and the same reset is never acted on twice.
  *
  * <p>Dates compare as instants and only move forward: an older date than the stored one keeps the
- * store. The drop of every table and the state write are one transaction, and the status call is
- * made before it opens (the pool has one connection). After a drop, the normal paths refill the
+ * store. The drop of every collection and the state write are one transaction, and the status call is
+ * made before it opens (writes wait for each other). After a drop, the normal paths refill the
  * store: the next walk of a system reads it from the game again.
  */
 @Service
@@ -31,21 +30,24 @@ public class UniverseResetWatcher {
 
     private final AuthStatusClient status;
     private final UniverseStateRepository state;
-    private final TransactionTemplate transaction;
+    private final Store store;
     private boolean failing;
     /** The older date last warned about, so a 60 s poll of one stale answer logs once. */
     private Instant warnedOlder;
 
     public UniverseResetWatcher(AuthStatusClient status, UniverseStateRepository state,
-                                PlatformTransactionManager transactionManager) {
+                                Store store) {
         this.status = status;
         this.state = state;
-        this.transaction = new TransactionTemplate(transactionManager);
+        this.store = store;
     }
 
     /** One poll. Never throws: a failure is one WARN per streak, then the next poll tries again. */
     @Scheduled(initialDelay = 0, fixedDelay = INTERVAL_MS)
     public void poll() {
+        if (!store.ready()) {
+            return;   // nothing may be written before the one-off copy; StoreProbe polls when it is done
+        }
         try {
             Optional<Instant> observed = status.resetDate();
             // An absent date (auth-service mid re-registration) says nothing: keep the store.
@@ -64,7 +66,7 @@ public class UniverseResetWatcher {
 
     /** Applies one observed reset date; returns whether the store was emptied. */
     boolean observe(Instant observed) {
-        Boolean dropped = transaction.execute(txn -> {
+        Boolean dropped = store.write(() -> {
             Optional<Instant> stored = state.resetDate();
             boolean drop = stored.isPresent()
                     ? observed.isAfter(stored.get())

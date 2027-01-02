@@ -1,5 +1,8 @@
 package de.vnm.navigation;
 
+import de.vnm.navigation.support.TestEnvironment;
+import de.vnm.navigation.repository.Store;
+import de.vnm.navigation.repository.TestStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import de.vnm.navigation.client.SpaceTradersClient;
@@ -11,20 +14,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,7 +30,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * The known-systems list against a real SQLite file. The upstream client is a mock that no
+ * The known-systems list against a real MongoDB. The upstream client is a mock that no
  * test here may touch: the list is a read of what this service already stores, and costs
  * the game zero requests on every path (meta#201, criterion 3).
  */
@@ -41,12 +38,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class SystemListIntegrationTest {
 
-    private static final Path DATABASE = temporaryDatabase();
     private static final String LIST = "/api/navigation/v1/systems";
 
     @DynamicPropertySource
-    static void sqliteFile(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + DATABASE);
+    static void storeContainer(DynamicPropertyRegistry registry) {
+        TestEnvironment.store(registry);
         TestCenter.register(registry);
     }
 
@@ -54,17 +50,13 @@ class SystemListIntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
-    @Autowired JdbcTemplate jdbc;
-    @Autowired DataSource dataSource;
+    @Autowired Store store;
     @Autowired SystemRepository systems;
     @Autowired SystemCacheRepository fetches;
 
     @BeforeEach
     void emptyTheStore() {
-        jdbc.execute("DELETE FROM waypoints");
-        jdbc.execute("DELETE FROM system_fetches");
-        jdbc.execute("DELETE FROM systems");
-        jdbc.execute("DELETE FROM system_connections");
+        TestStore.empty(store);
     }
 
     @Test
@@ -156,11 +148,10 @@ class SystemListIntegrationTest {
         systems.upsertSystem("X1-AA11", "BLUE_STAR", 3, 4);
 
         assertThat(systems.hasRecord("X1-AA11")).isTrue();
-        assertThat(jdbc.queryForObject("SELECT type FROM systems WHERE symbol = 'X1-AA11'", String.class))
-                .isEqualTo("BLUE_STAR");
+        assertThat(systems.findAllKnown()).extracting("type").containsExactly("BLUE_STAR");
     }
 
-    /** SQLite promises no order; the same store must answer the same bytes whatever the insert order. */
+    /** The store promises no order; the same store must answer the same bytes whatever the insert order. */
     @Test
     void theBodyIsTheSameBytesForTheSameStoreWhateverTheInsertOrder() throws Exception {
         chart("X1-AA11", "RED_STAR", 0, 0, "X1-BB11", "X1-CC11");
@@ -176,24 +167,6 @@ class SystemListIntegrationTest {
 
         assertThat(read(false)).isEqualTo(first);
         verifyNoInteractions(spaceTradersClient);
-    }
-
-    /** schema.sql runs on every start against the live file; it must be additive and idempotent. */
-    @Test
-    void schemaRunsTwiceAndRecreatesTheNewTablesOnAnOldFile() throws Exception {
-        ResourceDatabasePopulator schema = new ResourceDatabasePopulator(new ClassPathResource("schema.sql"));
-        systems.upsertSystem("X1-AA11", "RED_STAR", 1, 2);
-
-        schema.execute(dataSource);   // second run over a file that already has the tables
-
-        assertThat(systems.hasRecord("X1-AA11")).isTrue();
-
-        jdbc.execute("DROP TABLE systems");
-        jdbc.execute("DROP TABLE system_connections");   // a file from before this ticket
-        schema.execute(dataSource);
-        assertThat(jdbc.queryForList("SELECT name FROM sqlite_master WHERE type = 'table'", String.class))
-                .contains("waypoints", "shipyards", "system_fetches", "systems", "system_connections");
-        assertThat(read(false)).isEqualTo("{\"data\":[],\"total\":0}");
     }
 
     private void chart(String symbol, String type, int x, int y, String... gate) {
@@ -212,17 +185,5 @@ class SystemListIntegrationTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         verifyNoInteractions(spaceTradersClient);   // the list read costs the game nothing, on every read
         return body;
-    }
-
-    private static Path temporaryDatabase() {
-        try {
-            Path directory = Files.createTempDirectory("navigation-service-systems");
-            directory.toFile().deleteOnExit();
-            Path database = directory.resolve("nav.db");
-            database.toFile().deleteOnExit();
-            return database;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

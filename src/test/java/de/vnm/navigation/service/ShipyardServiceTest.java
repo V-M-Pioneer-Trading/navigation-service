@@ -83,7 +83,7 @@ class ShipyardServiceTest {
 
         service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
 
-        verify(repository, never()).findBySymbol(any());
+        verify(repository).findBySymbol(SYMBOL);   // the store is asked before the game
         verify(spaceTradersClient).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
     }
 
@@ -181,13 +181,14 @@ class ShipyardServiceTest {
     }
 
     @Test
-    void refresh_alwaysFetches_withoutRereadingTheCache() throws Exception {
+    void refresh_alwaysFetches_evenWhenARowExists() throws Exception {
+        when(repository.findBySymbol(SYMBOL)).thenReturn(Optional.of(shipyardEntity()));
         when(spaceTradersClient.fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER)).thenReturn(upstreamShipyard());
 
         service.refresh(SYMBOL, OPERATOR, SESSION_HEADER);
 
         verify(spaceTradersClient).fetchShipyard(SYSTEM, SYMBOL, SESSION_HEADER);
-        verify(repository, never()).findBySymbol(any());
+        verify(repository).findBySymbol(SYMBOL);
     }
 
     /** AC4: an anonymous caller never joins a session leader's flight; it gets 401 and the call count stays 1. */
